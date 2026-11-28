@@ -274,6 +274,64 @@ const VALID_UNLOCK =
 const VALID_CONTINUE =
 	'{"action":"continue","reason_type":" verifying ","reason_content":"Run tests."}';
 
+test("whole attempts recover unlike failures with fresh resources and frozen inputs", async (t) => {
+	const first = createFakeRuntime(t, () => ({ stopReason: "error", errorMessage: "provider failed" }));
+	const last = createFakeRuntime(t, () => ({ write: VALID_UNLOCK }));
+	const acquisitions: number[] = [];
+	const { fork } = baseOptions(first.runtime);
+	const result = await runCore({
+		...baseOptions(first.runtime),
+		fork: { ...fork, anchorId: "frozen-source" },
+		wholeAttemptLimit: 3,
+		async runtime(attempt: number) {
+			acquisitions.push(attempt);
+			if (attempt === 1) throw new Error("setup failed");
+			if (attempt === 2) return first.runtime;
+			assert.ok(first.forkInput && !existsSync(dirname(first.forkInput.resultFile)));
+			return last.runtime;
+		},
+		validate: validateDecision,
+	});
+	assert.equal(result.kind, "decision");
+	assert.deepEqual(acquisitions, [1, 2, 3]);
+	assert.notEqual(first.forkInput?.resultFile, last.forkInput?.resultFile);
+	for (const child of [first, last]) {
+		assert.equal(child.forkInput?.anchorId, "frozen-source");
+		assert.equal(child.forkInput?.model, "fake/local");
+		assert.deepEqual(child.children[0]?.fileStates, ["{}"]);
+	}
+});
+
+test("whole attempt exhaustion counts three children and nine invalid answers; opt-out uses one child", async (t) => {
+	for (const limit of [undefined, 3]) {
+		const fake = createFakeRuntime(t, () => ({ attemptError: "expected write" }));
+		const result = await runCore({
+			...baseOptions(fake.runtime),
+			...(limit === undefined ? {} : { wholeAttemptLimit: limit }),
+			validate: validateDecision,
+		});
+		assert.equal(result.kind, "decision-failed");
+		assert.deepEqual(fake.children.map((child) => child.prompts.length), Array(limit ?? 1).fill(3));
+	}
+});
+
+test("whole retries stop after first success or revocation during acquisition or cleanup", async (t) => {
+	const fake = createFakeRuntime(t, () => ({ write: VALID_UNLOCK }));
+	const options = { ...baseOptions(fake.runtime), wholeAttemptLimit: 3, validate: validateDecision };
+	assert.equal((await runCore(options)).kind, "decision");
+	assert.equal(fake.children.length, 1);
+	const controller = new AbortController();
+	assert.equal((await runCore({ ...options, signal: controller.signal, async runtime() {
+		controller.abort();
+		throw new Error("lost during setup");
+	} })).kind, "cancelled");
+	assert.equal(fake.children.length, 1);
+	let current = true;
+	const revoked = createFakeRuntime(t, () => ({ stopReason: "error" }), { onDispose: () => { current = false; } });
+	assert.equal((await runCore({ ...options, runtime: revoked.runtime, isCurrent: () => current })).kind, "cancelled");
+	assert.equal(revoked.children.length, 1);
+});
+
 test("one valid file response returns a terminal decision and cleans up", async (t) => {
 	const fixture = createFakeRuntime(t, () => ({
 		write: VALID_CONTINUE,

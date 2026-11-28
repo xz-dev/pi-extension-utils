@@ -21,6 +21,7 @@ export {
 	RESULT_FILE_TAG,
 	runPrivateDecision as runPrivateInquiry,
 	type PayloadValidation,
+	type PrivateDecisionInput as PrivateInquiryInput,
 	type PrivateDecisionObservation as PrivateInquiryObservation,
 	type PrivateDecisionOptions as PrivateInquiryOptions,
 	type PrivateDecisionResult as PrivateInquiryResult,

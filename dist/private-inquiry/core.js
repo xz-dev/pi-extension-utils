@@ -8,7 +8,7 @@ import { isAbsolute, join } from "node:path";
  * isolate-watchdog-decisions-in-private-fork), moved here verbatim and made
  * consumer-neutral.
  *
- * One logical inquiry = one private /var/tmp directory with a result file
+ * One whole attempt = one private /var/tmp directory with a result file
  * initialized to `{}`, one child created through `WatchdogRuntime.fork`, and
  * up to two inquiry rounds in that same child (initial plus at most one
  * review-challenged reconsideration). Each round consumes at most
@@ -38,7 +38,12 @@ export const RESULT_DIR_PREFIX = join(process.platform === "win32" ? tmpdir() : 
  */
 export const INVALID_ATTEMPT_LIMIT = 3;
 function errorMessage(error) {
-    return error instanceof Error ? error.message : String(error);
+    try {
+        return error instanceof Error ? error.message : String(error);
+    }
+    catch {
+        return "Unknown private inquiry error.";
+    }
 }
 /** Prompt rejections caused by cancellation surface as AbortError. */
 function isAbortError(error) {
@@ -173,11 +178,46 @@ function shallowCopy(value) {
 function withResultMarker(text, resultFile, tag) {
     return `${text}\n\n<${tag}>${JSON.stringify(resultFile)}</${tag}>`;
 }
-/**
- * Run one bounded logical private inquiry. See the module header for the
- * full contract.
- */
+/** Run a logical inquiry, optionally replacing failed whole attempts. */
 export async function runPrivateDecision(options) {
+    const { runtime, wholeAttemptLimit = 1, fork } = options;
+    if (wholeAttemptLimit === 1 && typeof runtime !== "function") {
+        return runWholeAttempt(options, runtime);
+    }
+    if (!Number.isSafeInteger(wholeAttemptLimit) || wholeAttemptLimit < 1) {
+        throw new RangeError("wholeAttemptLimit must be a positive safe integer");
+    }
+    const cancelled = () => options.signal?.aborted === true || !options.isCurrent();
+    const budget = fork.profile?.kind === "read-only-evidence"
+        ? { remaining: fork.profile.maxHelperCalls ?? 10 }
+        : undefined;
+    for (let attempt = 1;; attempt++) {
+        if (cancelled())
+            return { kind: "cancelled" };
+        let result;
+        try {
+            const ready = typeof runtime === "function" ? await runtime(attempt) : runtime;
+            if (cancelled())
+                return { kind: "cancelled" };
+            result = await runWholeAttempt(options, ready, { budget });
+        }
+        catch (error) {
+            if (isAbortError(error) || cancelled())
+                return { kind: "cancelled" };
+            result = {
+                kind: "execution-error",
+                error: errorMessage(error),
+                session: { kind: "unavailable", reason: "no-session" },
+            };
+        }
+        if (cancelled())
+            return { kind: "cancelled", ...(result.sessionId === undefined ? {} : { sessionId: result.sessionId }) };
+        if (result.kind === "decision" || result.kind === "cancelled" || attempt === wholeAttemptLimit)
+            return result;
+    }
+}
+/** One owned child and private result location, including their cleanup. */
+async function runWholeAttempt(options, runtime, retrying) {
     const { signal } = options;
     const cancelled = () => signal?.aborted === true || !options.isCurrent();
     const attemptLimit = options.invalidAttemptLimit ?? INVALID_ATTEMPT_LIMIT;
@@ -235,6 +275,18 @@ export async function runPrivateDecision(options) {
             catch {
                 // Disposal failure must not mask the terminal result.
             }
+            if (retrying?.budget !== undefined) {
+                let spent;
+                try {
+                    spent = child.helperCalls;
+                }
+                catch {
+                    // Unknown accounting must not replenish the allowance.
+                }
+                retrying.budget.remaining = spent !== undefined && Number.isSafeInteger(spent) && spent >= 0
+                    ? Math.max(0, retrying.budget.remaining - spent)
+                    : 0;
+            }
         }
         await rm(dir, { recursive: true, force: true }).catch(() => { });
     };
@@ -273,14 +325,21 @@ export async function runPrivateDecision(options) {
                 error: `private agent directory: ${errorMessage(error)}`,
             };
         }
+        if (retrying && cancelled())
+            return { kind: "cancelled" };
         try {
-            child = await options.runtime.fork({
+            child = await runtime.fork({
                 ...options.fork,
+                ...(retrying?.budget === undefined ? {} : {
+                    profile: { kind: "read-only-evidence", maxHelperCalls: retrying.budget.remaining },
+                }),
                 agentDir,
                 resultFile,
             });
         }
         catch (error) {
+            if (retrying && (isAbortError(error) || cancelled()))
+                return { kind: "cancelled" };
             // A typed setup failure after fork creation carries the real
             // locator (structural check keeps the runtime import type-only).
             if (typeof error === "object" &&
@@ -295,6 +354,8 @@ export async function runPrivateDecision(options) {
         }
         captureSessionFile(child.sessionFile);
         const sessionId = child.sessionId;
+        if (retrying && cancelled())
+            return { kind: "cancelled", sessionId };
         const ownedChild = child;
         /**
          * One attempt = prompt the child once, then evaluate its own final
@@ -488,6 +549,17 @@ export async function runPrivateDecision(options) {
         else {
             result = await runDecision();
         }
+    }
+    catch (error) {
+        if (!retrying)
+            throw error;
+        result = isAbortError(error) || cancelled()
+            ? { kind: "cancelled" }
+            : {
+                kind: "execution-error",
+                error: errorMessage(error),
+                ...(child === undefined ? {} : { sessionId: child.sessionId }),
+            };
     }
     finally {
         signal?.removeEventListener("abort", onSignalAbort);

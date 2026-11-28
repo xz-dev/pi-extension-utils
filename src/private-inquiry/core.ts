@@ -23,7 +23,7 @@ import type {
  * isolate-watchdog-decisions-in-private-fork), moved here verbatim and made
  * consumer-neutral.
  *
- * One logical inquiry = one private /var/tmp directory with a result file
+ * One whole attempt = one private /var/tmp directory with a result file
  * initialized to `{}`, one child created through `WatchdogRuntime.fork`, and
  * up to two inquiry rounds in that same child (initial plus at most one
  * review-challenged reconsideration). Each round consumes at most
@@ -144,6 +144,8 @@ export type PrivateDecisionResult<T = unknown> =
 
 export interface PrivateDecisionOptions<T = unknown> {
 	readonly runtime: WatchdogRuntime;
+	/** Total whole attempts, including the first. Default 1. */
+	readonly wholeAttemptLimit?: number;
 	/** Fork input minus host-owned agentDir/resultFile, allocated here. */
 	readonly fork: Omit<WatchdogForkInput, "agentDir" | "resultFile">;
 	/** Consumed invalid responses allowed per inquiry round. Default 3. */
@@ -207,6 +209,11 @@ export interface PrivateDecisionOptions<T = unknown> {
 	}) => void;
 }
 
+export type PrivateDecisionInput<T = unknown> = Omit<PrivateDecisionOptions<T>, "runtime"> & {
+	/** Ready runtime or lazy acquisition for the given one-based whole attempt. */
+	readonly runtime: WatchdogRuntime | ((attempt: number) => Promise<WatchdogRuntime>);
+};
+
 type AttemptOutcome<T> =
 	| { readonly kind: "valid"; readonly decision: T }
 	| { readonly kind: "invalid"; readonly error: string }
@@ -214,7 +221,11 @@ type AttemptOutcome<T> =
 	| { readonly kind: "execution-error"; readonly error: string };
 
 function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+	try {
+		return error instanceof Error ? error.message : String(error);
+	} catch {
+		return "Unknown private inquiry error.";
+	}
 }
 
 /** Prompt rejections caused by cancellation surface as AbortError. */
@@ -378,12 +389,47 @@ function withResultMarker(text: string, resultFile: string, tag: string): string
 	return `${text}\n\n<${tag}>${JSON.stringify(resultFile)}</${tag}>`;
 }
 
-/**
- * Run one bounded logical private inquiry. See the module header for the
- * full contract.
- */
+/** Run a logical inquiry, optionally replacing failed whole attempts. */
 export async function runPrivateDecision<T>(
-	options: PrivateDecisionOptions<T>,
+	options: PrivateDecisionInput<T>,
+): Promise<PrivateDecisionResult<T>> {
+	const { runtime, wholeAttemptLimit = 1, fork } = options;
+	if (wholeAttemptLimit === 1 && typeof runtime !== "function") {
+		return runWholeAttempt(options, runtime);
+	}
+	if (!Number.isSafeInteger(wholeAttemptLimit) || wholeAttemptLimit < 1) {
+		throw new RangeError("wholeAttemptLimit must be a positive safe integer");
+	}
+
+	const cancelled = () => options.signal?.aborted === true || !options.isCurrent();
+	const budget = fork.profile?.kind === "read-only-evidence"
+		? { remaining: fork.profile.maxHelperCalls ?? 10 }
+		: undefined;
+	for (let attempt = 1; ; attempt++) {
+		if (cancelled()) return { kind: "cancelled" };
+		let result: PrivateDecisionResult<T>;
+		try {
+			const ready = typeof runtime === "function" ? await runtime(attempt) : runtime;
+			if (cancelled()) return { kind: "cancelled" };
+			result = await runWholeAttempt(options, ready, { budget });
+		} catch (error) {
+			if (isAbortError(error) || cancelled()) return { kind: "cancelled" };
+			result = {
+				kind: "execution-error",
+				error: errorMessage(error),
+				session: { kind: "unavailable", reason: "no-session" },
+			};
+		}
+		if (cancelled()) return { kind: "cancelled", ...(result.sessionId === undefined ? {} : { sessionId: result.sessionId }) };
+		if (result.kind === "decision" || result.kind === "cancelled" || attempt === wholeAttemptLimit) return result;
+	}
+}
+
+/** One owned child and private result location, including their cleanup. */
+async function runWholeAttempt<T>(
+	options: PrivateDecisionInput<T>,
+	runtime: WatchdogRuntime,
+	retrying?: { budget: { remaining: number } | undefined },
 ): Promise<PrivateDecisionResult<T>> {
 	const { signal } = options;
 	const cancelled = (): boolean =>
@@ -444,6 +490,17 @@ export async function runPrivateDecision<T>(
 			} catch {
 				// Disposal failure must not mask the terminal result.
 			}
+			if (retrying?.budget !== undefined) {
+				let spent: number | undefined;
+				try {
+					spent = child.helperCalls;
+				} catch {
+					// Unknown accounting must not replenish the allowance.
+				}
+				retrying.budget.remaining = spent !== undefined && Number.isSafeInteger(spent) && spent >= 0
+					? Math.max(0, retrying.budget.remaining - spent)
+					: 0;
+			}
 		}
 		await rm(dir, { recursive: true, force: true }).catch(() => {});
 	};
@@ -486,13 +543,18 @@ export async function runPrivateDecision<T>(
 				error: `private agent directory: ${errorMessage(error)}`,
 			};
 		}
+		if (retrying && cancelled()) return { kind: "cancelled" };
 		try {
-			child = await options.runtime.fork({
+			child = await runtime.fork({
 				...options.fork,
+				...(retrying?.budget === undefined ? {} : {
+					profile: { kind: "read-only-evidence", maxHelperCalls: retrying.budget.remaining },
+				}),
 				agentDir,
 				resultFile,
 			});
 		} catch (error) {
+			if (retrying && (isAbortError(error) || cancelled())) return { kind: "cancelled" };
 			// A typed setup failure after fork creation carries the real
 			// locator (structural check keeps the runtime import type-only).
 			if (
@@ -509,6 +571,7 @@ export async function runPrivateDecision<T>(
 		}
 		captureSessionFile(child.sessionFile);
 		const sessionId = child.sessionId;
+		if (retrying && cancelled()) return { kind: "cancelled", sessionId };
 		const ownedChild = child;
 
 		/**
@@ -707,6 +770,15 @@ export async function runPrivateDecision<T>(
 		} else {
 			result = await runDecision();
 		}
+	} catch (error) {
+		if (!retrying) throw error;
+		result = isAbortError(error) || cancelled()
+			? { kind: "cancelled" }
+			: {
+					kind: "execution-error",
+					error: errorMessage(error),
+					...(child === undefined ? {} : { sessionId: child.sessionId }),
+			  };
 	} finally {
 		signal?.removeEventListener("abort", onSignalAbort);
 		// Cancellation stays live through cleanup; currentness is rechecked

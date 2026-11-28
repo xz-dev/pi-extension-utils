@@ -17,7 +17,7 @@ import {
 	captureAnchor,
 	createPrivateRuntime,
 	type ExecutionProfile,
-	type PrivateRuntime,
+	type PrivateInquiryInput,	type PrivateRuntime,
 	runPrivateInquiry,
 } from "../src/private-inquiry.js";
 
@@ -99,7 +99,12 @@ async function harness(t: TestContext, script: (request: number, resultFile: str
 	return { cwd, runtime, models, parent, requests, streamAborted: () => aborted };
 }
 
-function inquire(h: Harness, profile: ExecutionProfile | undefined, signal?: AbortSignal) {
+function inquire(
+	h: Harness,
+	profile: ExecutionProfile | undefined,
+	signal?: AbortSignal,
+	overrides: Partial<PrivateInquiryInput<string>> = {},
+) {
 	return runPrivateInquiry<string>({
 		runtime: h.runtime,
 		fork: {
@@ -119,12 +124,63 @@ function inquire(h: Harness, profile: ExecutionProfile | undefined, signal?: Abo
 				: { valid: false, error: "answer required" },
 		prompt: () => "Investigate, then write the result file.",
 		correction: (error) => `Fix: ${error}`,
+		...overrides,
 	});
 }
 
 const writeCall = (file: string, answer: string): Call => ({ name: "write", arguments: { path: file, content: JSON.stringify({ answer }) } });
 const write = (file: string, answer: string): Step => ({ calls: [writeCall(file, answer)] });
 const EVIDENCE: ExecutionProfile = { kind: "read-only-evidence" };
+
+test("replacement inherits remaining helper budget and can write at zero", { timeout: 60_000 }, async (t) => {
+	const read: Call = { name: "read", arguments: { path: "notes.txt" } };
+	const grep: Call = { name: "grep", arguments: { pattern: "AMBER", path: "." } };
+	const h = await harness(t, (n, file) => {
+		if (n === 1) return { calls: [read, grep, { name: "ls", arguments: { path: "." } }] };
+		if (n <= 4) return { text: "no result" };
+		if (n === 5) return { calls: [read] };
+		if (n === 6) return { calls: [grep] };
+		return write(file, "recovered");
+	});
+	const result = await inquire(h, { kind: "read-only-evidence", maxHelperCalls: 4 }, undefined, { wholeAttemptLimit: 3 });
+	assert.equal(result.kind, "decision", JSON.stringify(result));
+	assert.equal(result.decision, "recovered");
+	assert.equal(h.requests.length, 7);
+	assert.match(h.requests[5]!.toolResults.join("\n"), /AMBER-42/);
+	assert.equal(h.requests[6]!.toolResults.length, 1, "exhausted helper did not execute");
+	assert.match(h.requests[6]!.serialized, /budget \(1\) is exhausted/);
+});
+
+test("last failure reports only its own verified evidence or no session", { timeout: 60_000 }, async (t) => {
+	const h = await harness(t, (_n, file) => write(file, "rejected by validator"));
+	for (const forkLast of [true, false]) {
+		let firstSessionFile: string | undefined;
+		const result = await inquire(h, EVIDENCE, undefined, {
+			wholeAttemptLimit: 2,
+			async runtime(attempt) {
+				if (attempt === 2 && !forkLast) throw new Error("final setup failed");
+				return { ...h.runtime, async fork(input) {
+					const child = await h.runtime.fork(input);
+					if (attempt === 1) firstSessionFile = child.sessionFile;
+					return child;
+				} };
+			},
+			validate: () => { throw new Error("validator failed"); },
+		});
+		assert.equal(result.kind, "execution-error");
+		assert.ok(firstSessionFile);
+		await access(firstSessionFile);
+		if (forkLast) {
+			assert.equal(result.error, "validator failed");
+			assert.equal(result.session?.kind, "available");
+			assert.notEqual(result.session.path, firstSessionFile);
+			await access(result.session.path);
+		} else {
+			assert.equal(result.error, "final setup failed");
+			assert.deepEqual(result.session, { kind: "unavailable", reason: "no-session" });
+		}
+	}
+});
 
 test("evidence helpers execute in the child and do not consume terminal attempts", { timeout: 60_000 }, async (t) => {
 	const h = await harness(t, (n, file) =>
@@ -392,7 +448,7 @@ test("the child's result write never follows a link that replaced the result fil
 test("abort during a provider stream settles cancelled promptly", { timeout: 60_000 }, async (t) => {
 	const h = await harness(t, () => ({ hang: true }));
 	const controller = new AbortController();
-	const pending = inquire(h, EVIDENCE, controller.signal);
+	const pending = inquire(h, EVIDENCE, controller.signal, { wholeAttemptLimit: 3 });
 	while (h.requests.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
 	const started = performance.now();
 	controller.abort();

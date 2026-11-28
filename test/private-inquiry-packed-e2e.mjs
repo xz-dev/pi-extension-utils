@@ -82,8 +82,8 @@ models.registerProvider("piu-test", {
     const answered = serialized.includes('"role":"toolResult"');
     const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
     const base = { role: "assistant", provider: model.provider, api: model.api, model: model.id, timestamp: Date.now(), usage };
-    // Stateful: one write call, then (only if the host ever continued) plain text.
-    const message = !answered && file
+    // After the opt-out smoke, reject three terminal answers, then allow the replacement to write.
+    const message = !answered && file && (requests === 1 || requests >= 5)
       ? { ...base, content: [{ type: "toolCall", id: "w1", name: "write", arguments: { path: file, content: JSON.stringify({ answer: "forty-two" }) } }], stopReason: "toolUse" }
       : { ...base, content: [{ type: "text", text: "done" }], stopReason: "stop" };
     const stream = createAssistantMessageEventStream();
@@ -100,15 +100,22 @@ parent.appendMessage({ role: "user", content: "Parent task", timestamp: ts });
 parent.appendMessage({ role: "assistant", content: [{ type: "text", text: "Parent reply" }], stopReason: "stop", provider: "piu-test", api: "openai-completions", model: "local", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: Date.now() });
 const runtime = await createPrivateRuntime();
 try {
-  const result = await runPrivateInquiry({
+  const options = {
     runtime,
     fork: { parent, parentProviderRegistry: models, cwd, model: "piu-test/local", retryPolicy: "disabled", anchorId: captureAnchor(parent) },
     isCurrent: () => true,
     validate: (payload) => payload && typeof payload.answer === "string" ? { valid: true, value: payload.answer } : { valid: false, error: "answer required" },
     prompt: () => "Answer privately.",
     correction: (error) => "Fix: " + error,
-  });
-  console.log(JSON.stringify({ result, requests }));
+  };
+  const result = await runPrivateInquiry(options);
+  const firstRequests = requests;
+  const attempts = [];
+  const recovered = await runPrivateInquiry({ ...options, wholeAttemptLimit: 3, runtime: async (attempt) => {
+    attempts.push(attempt);
+    return runtime;
+  } });
+  console.log(JSON.stringify({ result, firstRequests, recovered, attempts, requests }));
 } finally {
   runtime.dispose();
 }
@@ -128,7 +135,11 @@ try {
 	const parsed = JSON.parse(hostOut.trim().split("\n").at(-1));
 	assert.equal(parsed.result.kind, "decision", JSON.stringify(parsed));
 	assert.equal(parsed.result.decision, "forty-two");
-	assert.equal(parsed.requests, 1, "file-only result: no post-write acknowledgement request");
+	assert.equal(parsed.firstRequests, 1, "file-only result: no post-write acknowledgement request");
+	assert.deepEqual(parsed.attempts, [1, 2]);
+	assert.equal(parsed.recovered.kind, "decision", JSON.stringify(parsed));
+	assert.equal(parsed.recovered.decision, "forty-two");
+	assert.equal(parsed.requests, 5, "one default request, three rejected answers, one replacement answer");
 	assert.equal(parsed.result.session?.kind, "available", "additive session evidence metadata");
 	assert.match(parsed.result.session?.path ?? "", /[\\/]forks[\\/]/, "real native fork locator");
 	console.log(JSON.stringify({ ok: true, packed: JSON.parse(stdout)[0].filename, result: parsed.result.kind, session: parsed.result.session.kind, requests: parsed.requests }));

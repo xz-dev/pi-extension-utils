@@ -5,7 +5,7 @@ import type { WatchdogForkInput, WatchdogRuntime } from "private-inquiry-subagen
  * isolate-watchdog-decisions-in-private-fork), moved here verbatim and made
  * consumer-neutral.
  *
- * One logical inquiry = one private /var/tmp directory with a result file
+ * One whole attempt = one private /var/tmp directory with a result file
  * initialized to `{}`, one child created through `WatchdogRuntime.fork`, and
  * up to two inquiry rounds in that same child (initial plus at most one
  * review-challenged reconsideration). Each round consumes at most
@@ -110,6 +110,8 @@ export type PrivateDecisionResult<T = unknown> = {
 };
 export interface PrivateDecisionOptions<T = unknown> {
     readonly runtime: WatchdogRuntime;
+    /** Total whole attempts, including the first. Default 1. */
+    readonly wholeAttemptLimit?: number;
     /** Fork input minus host-owned agentDir/resultFile, allocated here. */
     readonly fork: Omit<WatchdogForkInput, "agentDir" | "resultFile">;
     /** Consumed invalid responses allowed per inquiry round. Default 3. */
@@ -169,8 +171,9 @@ export interface PrivateDecisionOptions<T = unknown> {
         readonly sessionId: string;
     }) => void;
 }
-/**
- * Run one bounded logical private inquiry. See the module header for the
- * full contract.
- */
-export declare function runPrivateDecision<T>(options: PrivateDecisionOptions<T>): Promise<PrivateDecisionResult<T>>;
+export type PrivateDecisionInput<T = unknown> = Omit<PrivateDecisionOptions<T>, "runtime"> & {
+    /** Ready runtime or lazy acquisition for the given one-based whole attempt. */
+    readonly runtime: WatchdogRuntime | ((attempt: number) => Promise<WatchdogRuntime>);
+};
+/** Run a logical inquiry, optionally replacing failed whole attempts. */
+export declare function runPrivateDecision<T>(options: PrivateDecisionInput<T>): Promise<PrivateDecisionResult<T>>;
