@@ -230,11 +230,15 @@ function errorMessage(error: unknown): string {
 
 /** Prompt rejections caused by cancellation surface as AbortError. */
 function isAbortError(error: unknown): boolean {
-	return (
-		typeof error === "object" &&
-		error !== null &&
-		(error as { name?: unknown }).name === "AbortError"
-	);
+	try {
+		return (
+			typeof error === "object" &&
+			error !== null &&
+			(error as { name?: unknown }).name === "AbortError"
+		);
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -413,7 +417,7 @@ export async function runPrivateDecision<T>(
 			if (cancelled()) return { kind: "cancelled" };
 			result = await runWholeAttempt(options, ready, { budget });
 		} catch (error) {
-			if (isAbortError(error) || cancelled()) return { kind: "cancelled" };
+			if (cancelled() || isAbortError(error)) return { kind: "cancelled" };
 			result = {
 				kind: "execution-error",
 				error: errorMessage(error),
@@ -554,7 +558,7 @@ async function runWholeAttempt<T>(
 				resultFile,
 			});
 		} catch (error) {
-			if (retrying && (isAbortError(error) || cancelled())) return { kind: "cancelled" };
+			if (retrying && (cancelled() || isAbortError(error))) return { kind: "cancelled" };
 			// A typed setup failure after fork creation carries the real
 			// locator (structural check keeps the runtime import type-only).
 			if (
@@ -772,7 +776,7 @@ async function runWholeAttempt<T>(
 		}
 	} catch (error) {
 		if (!retrying) throw error;
-		result = isAbortError(error) || cancelled()
+		result = cancelled() || isAbortError(error)
 			? { kind: "cancelled" }
 			: {
 					kind: "execution-error",

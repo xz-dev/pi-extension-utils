@@ -302,6 +302,33 @@ test("whole attempts recover unlike failures with fresh resources and frozen inp
 	}
 });
 
+test("throwing error metadata cannot bypass whole retry or revocation", async (t) => {
+	const fake = createFakeRuntime(t, () => ({ write: VALID_UNLOCK }));
+	let nameReads = 0;
+	const error = Object.defineProperty(new Error("setup failed"), "name", {
+		get() {
+			nameReads++;
+			throw new Error("name unavailable");
+		},
+	});
+	const options = { ...baseOptions(fake.runtime), wholeAttemptLimit: 3, validate: validateDecision };
+	const acquisitions: number[] = [];
+	const result = await runCore({ ...options, async runtime(attempt) {
+		acquisitions.push(attempt);
+		if (attempt === 1) throw error;
+		return fake.runtime;
+	} });
+	assert.equal(result.kind, "decision");
+	assert.deepEqual(acquisitions, [1, 2]);
+	const beforeRevocation = nameReads;
+	const controller = new AbortController();
+	assert.equal((await runCore({ ...options, signal: controller.signal, async runtime() {
+		controller.abort();
+		throw error;
+	} })).kind, "cancelled");
+	assert.equal(nameReads, beforeRevocation, "revocation is checked before reading error metadata");
+});
+
 test("whole attempt exhaustion counts three children and nine invalid answers; opt-out uses one child", async (t) => {
 	for (const limit of [undefined, 3]) {
 		const fake = createFakeRuntime(t, () => ({ attemptError: "expected write" }));

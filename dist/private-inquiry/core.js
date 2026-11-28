@@ -47,9 +47,14 @@ function errorMessage(error) {
 }
 /** Prompt rejections caused by cancellation surface as AbortError. */
 function isAbortError(error) {
-    return (typeof error === "object" &&
-        error !== null &&
-        error.name === "AbortError");
+    try {
+        return (typeof error === "object" &&
+            error !== null &&
+            error.name === "AbortError");
+    }
+    catch {
+        return false;
+    }
 }
 /**
  * Inspect the final assistant outcome this prompt appended to the child.
@@ -202,7 +207,7 @@ export async function runPrivateDecision(options) {
             result = await runWholeAttempt(options, ready, { budget });
         }
         catch (error) {
-            if (isAbortError(error) || cancelled())
+            if (cancelled() || isAbortError(error))
                 return { kind: "cancelled" };
             result = {
                 kind: "execution-error",
@@ -338,7 +343,7 @@ async function runWholeAttempt(options, runtime, retrying) {
             });
         }
         catch (error) {
-            if (retrying && (isAbortError(error) || cancelled()))
+            if (retrying && (cancelled() || isAbortError(error)))
                 return { kind: "cancelled" };
             // A typed setup failure after fork creation carries the real
             // locator (structural check keeps the runtime import type-only).
@@ -553,7 +558,7 @@ async function runWholeAttempt(options, runtime, retrying) {
     catch (error) {
         if (!retrying)
             throw error;
-        result = isAbortError(error) || cancelled()
+        result = cancelled() || isAbortError(error)
             ? { kind: "cancelled" }
             : {
                 kind: "execution-error",
