@@ -1,0 +1,30 @@
+## Context
+
+`src/private-inquiry/core.ts` already owns result-file authority, same-child correction, budget conservation, exact-child cancellation, and opt-in whole retries. The shipped `patches/pi-subagents-0.83.1/watchdog-runtime.ts` reduces several distinct rejected batches to one English string before the executor sees them. Continue and Reflect observe children and format progress independently. Ask directly drives Pi's model and native nested tool calls in an in-memory session; its `submit_question_audit` is not an admitted result-file write.
+
+## Goals / Non-Goals
+
+**Goals:** One tested implementation of shared retry transitions, classification, prompt composition, and safe progress/diagnostic formatting; explicit transports and compatibility with all four existing consumption paths.
+
+**Non-goals:** A new package or generic tool executor, package auto-registration, one global widget or notification policy, persisting Ask, changing native provider retry behavior, or moving publication/continuation authority into the library.
+
+## Decisions
+
+1. **Extract a policy-neutral driver from the existing private-inquiry code.** Keep the existing file entry, result authority, and one-whole-attempt default. Share whole-attempt decisions and allowed correction transitions with a transport adapter for Ask, not another executor alongside the existing core. The adapter supplies qualified input, child open/settle/dispose, the response classification and validation, progress observations, and the result transport; consumer policy supplies bounds and currentness. File mode can correct inside the same child. Ask preserves the existing three fresh-child attempts, ten shared investigation rounds and submit-only end round; feedback from a normally invalid response is appended to the next already-authorized child's prompt, not to a new same-child round. Provider/native retries never consume a terminal-answer slot; Continue's semantic reconsideration remains a separate consumer-authorized inquiry.
+2. **Classify before rejected input is stripped.** In the packaged admission gate distinguish no submission, mixed/multiple submission, unknown/forbidden tool, invalid write shape/destination, duplicate evidence, and exceeded evidence allowance. Keep all existing guards; rejected batches remain atomic and error-only. For validator rejections, accept only bounded safe rule/field/item details; do not reflect a tool argument, malformed payload, attempted destination or transcript. Carry a stable rejection kind from the gate to the driver (with a generic safe fallback for older adapters); do not classify an error by matching its prose. Compose a concise next step from the transport and consumer's schema reminder, without replaying the full policy. Provider/setup/storage failures are not sent to the model as format corrections.
+3. **Share safe observation and formatting, not rendering authority.** Emit operation/attempt-scoped data at actual execution boundaries; no free-form child content. Allow observed safe tool names or stream kind/count for permitted consumers. Owner adapters control labels, placement, localization, warning cadence, and current-scope cleanup. Formatters accept host column-width utilities, or an equivalent pure adapter, without importing the TUI host into portable entries. Diagnostics take a terminal failure category, a disclosure-approved final-error preview, and typed evidence from the exact current final attempt. When enabled, the preview is display-width-safe, at most two rows, with a separate untruncated verified path. Continue can omit provider text; Ask never supplies on-disk evidence and returns safe failure details. Renderer and observer failures do not change execution.
+4. **Leave tool execution and meaningful outputs in the consumers.** No Ask permission is granted by the file runtime or by a declaration. Keep its native nested dispatch and denied tools intact, including permission prompts. TODO's board writeback, Continue's cycle/review/stop decisions, Reflect's result/hooks and continuation, and Ask's first answerable questionnaire frame remain independent.
+
+## Risks / Trade-offs
+
+- **Driver extraction changes ordering** → Test scope revocation before retry/handoff, cleanup before child replacement, prior result rejection, and actual counts for normal, corrected, recovered, cancelled, and exhausted outcomes in both transports.
+- **Runtime patch/wire skew** → Keep additive public types where possible, verify exact package/runtime pins and clean Git/packed installs on supported hosts, and keep existing portable entries free of runner initialization.
+- **Different privacy policies** → Test the same failure across consumers with different disclosure policies and ensure that no formatter authorizes a warning, result, notification, or transcript write.
+
+## Migration Plan
+
+This is the coordinator for the five repository-scoped changes listed in `proposal.md`. Keep one implementation owner in the session that created this plan; do not delegate implementation or launch parallel apply sessions. On explicit apply approval:
+
+1. Apply the shared library change first. Build and test one immutable candidate artifact (including the runtime patch if needed). Use that same candidate through the consumer integration pass. Record the exact library and runtime refs, and do not use workspace-only paths as final dependency pins. If a distribution step needs approval or credentials, stop there rather than relaxing the pin requirement.
+2. In the same session, apply and verify the linked consumer changes in order: TODO, Reflect, Continue, Ask. Re-resolve each checkout's OpenSpec root before edits and update that change's own task ledger. A consumer change does not authorize writing outside its checkout.
+3. Run the joint regression in `tasks.md` before calling the initiative complete. Preserve each repository's independent rollback through its adapter and pinned version. Nothing here requires an automatic push, publication, archival or configuration migration.
