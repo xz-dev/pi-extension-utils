@@ -44,6 +44,17 @@ export type WatchdogExecutionProfile =
 	| { kind: "result-write-only" }
 	| { kind: "read-only-evidence"; maxHelperCalls?: number };
 
+export type WatchdogRejectionKind =
+	| "missing-submission"
+	| "mixed-submission"
+	| "multiple-submissions"
+	| "forbidden-tool"
+	| "wrong-destination"
+	| "invalid-arguments"
+	| "duplicate-evidence"
+	| "evidence-budget"
+	| "truncated-response";
+
 export interface WatchdogChildSession {
 	prompt(text: string): Promise<void>;
 	abort(): Promise<void>;
@@ -55,6 +66,7 @@ export interface WatchdogChildSession {
 	readonly modelId: string | undefined;
 	readonly inheritedProvider?: string;
 	readonly attemptError?: string;
+	readonly attemptRejection?: WatchdogRejectionKind;
 	/** Helper calls admitted so far in this operation (evidence profile). */
 	readonly helperCalls?: number;
 }

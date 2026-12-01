@@ -1,4 +1,6 @@
 import type { WatchdogForkInput, WatchdogRuntime } from "private-inquiry-subagents-runtime/watchdog-runtime";
+import { type InquiryProgressOptions } from "./presentation.js";
+import type { InquiryRejection } from "./rejection.js";
 /**
  * Host-side private inquiry operation — the proven private-decision core
  * (originally the design Decisions 4-7 adapter of
@@ -51,6 +53,9 @@ export type PayloadValidation<T> = {
 } | {
     readonly valid: false;
     readonly error: string;
+    readonly rejection?: Extract<InquiryRejection, {
+        kind: "schema";
+    }>;
 };
 /** Safe per-response observation handed to the optional audit callback. */
 export interface PrivateDecisionObservation<T = unknown> {
@@ -65,6 +70,7 @@ export interface PrivateDecisionObservation<T = unknown> {
     } | {
         readonly kind: "invalid";
         readonly error: string;
+        readonly rejection?: InquiryRejection;
     };
 }
 /**
@@ -95,6 +101,7 @@ export type PrivateDecisionResult<T = unknown> = {
 } | {
     readonly kind: "decision-failed";
     readonly error: string;
+    readonly rejection?: InquiryRejection;
     readonly sessionId: string;
     readonly session?: PrivateSessionEvidence;
     readonly reconsidered: boolean;
@@ -105,10 +112,11 @@ export type PrivateDecisionResult<T = unknown> = {
 } | {
     readonly kind: "execution-error";
     readonly error: string;
+    readonly stage?: "setup";
     readonly sessionId?: string;
     readonly session?: PrivateSessionEvidence;
 };
-export interface PrivateDecisionOptions<T = unknown> {
+export interface PrivateDecisionOptions<T = unknown> extends InquiryProgressOptions {
     readonly runtime: WatchdogRuntime;
     /** Total whole attempts, including the first. Default 1. */
     readonly wholeAttemptLimit?: number;
@@ -140,10 +148,10 @@ export interface PrivateDecisionOptions<T = unknown> {
     readonly prompt: (resultFile: string, definiteChallengeFeedback?: string) => string;
     /**
      * Correction text appended to the same child after a consumed invalid
-     * response; receives the safe validator diagnostic and result path. The
-     * result-file marker is appended to the returned text as for `prompt`.
+     * response; receives the legacy diagnostic, result path and (when known)
+     * a structured rejection. The result-file marker is appended as for `prompt`.
      */
-    readonly correction: (error: string, resultFile: string) => string;
+    readonly correction: (error: string, resultFile: string, rejection?: InquiryRejection) => string;
     /**
      * Optional semantic review, invoked at most once and only for the valid
      * initial candidate — never a replacement. Receives a copy of the flat

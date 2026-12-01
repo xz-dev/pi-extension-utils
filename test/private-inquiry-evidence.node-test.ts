@@ -21,6 +21,8 @@ import {
 	runPrivateInquiry,
 } from "../src/private-inquiry.js";
 
+import { buildInquiryCorrection, type InquiryProgress, type InquiryRejection } from "../src/private-inquiry-feedback.js";
+
 // POSIX: /var/tmp (not a RAM-backed /tmp); elsewhere the OS temp dir.
 const TEST_TMP = process.platform === "win32" ? tmpdir() : "/var/tmp";
 
@@ -424,6 +426,58 @@ test("duplicate evidence calls in one response are rejected", { timeout: 60_000 
 	const result = await inquire(h, EVIDENCE);
 	assert.equal(result.kind, "decision", JSON.stringify(result));
 	assert.equal(h.requests[1]!.toolResults.length, 0, "nothing executed");
+});
+
+test("file observations distinguish corrections from actual replacement children", { timeout: 60_000 }, async (t) => {
+	const phases: InquiryProgress[] = [];
+	const h = await harness(t, (n, file) => n < 4 ? { text: "not a result" } : write(file, "accepted"));
+	const result = await inquire(h, EVIDENCE, undefined, {
+		wholeAttemptLimit: 3,
+		onProgress(progress) {
+			phases.push(progress);
+			throw new Error("rendering is optional");
+		},
+	});
+	assert.equal(result.kind, "decision");
+	assert.equal(h.requests.length, 4);
+	assert.deepEqual(phases.filter((p) => p.phase === "waiting for model" || p.phase === "correcting")
+		.map((p) => [p.wholeAttempt, p.answer]), [[1, 1], [1, 2], [1, 3], [2, 1]]);
+	assert.equal(new Set(phases.map((p) => p.startedAt)).size, 1);
+	assert.equal(new Set(phases.map((p) => p.operation)).size, 1);
+});
+
+test("classified corrections distinguish submission failures before effects", { timeout: 60_000 }, async (t) => {
+	const wrong = "never-echo-this-path.txt";
+	const helper: Call = { name: "read", arguments: { path: "notes.txt" } };
+	const cases: Array<[InquiryRejection["kind"], (file: string) => Step]> = [
+		["missing-submission", () => ({ text: "not a result" })],
+		["mixed-submission", (file) => ({ calls: [helper, writeCall(file, "private")] })],
+		["multiple-submissions", (file) => ({ calls: [writeCall(file, "first"), writeCall(file, "second")] })],
+		["wrong-destination", () => write(wrong, "private")],
+		["invalid-arguments", (file) => ({ calls: [{ name: "write", arguments: { path: file, content: 42 } }] })],
+		["forbidden-tool", () => ({ calls: [{ name: "edit", arguments: { path: wrong } }] })],
+		["duplicate-evidence", () => ({ calls: [helper, helper] })],
+		["evidence-budget", () => ({ calls: [helper, { name: "ls", arguments: { path: "." } }] })],
+		["schema", (file) => ({ calls: [{ name: "write", arguments: { path: file, content: '{"answer":42}' } }] })],
+	];
+	const prompts = new Set<string>();
+	for (const [kind, first] of cases) {
+		const h = await harness(t, (n, file) => n === 1 ? first(file) : write(file, "accepted"));
+		const result = await inquire(h, { kind: "read-only-evidence", maxHelperCalls: 1 }, undefined, {
+			correction: (_legacy, _file, rejection) => {
+				assert.equal(rejection?.kind, kind);
+				const prompt = buildInquiryCorrection(rejection, { kind: "file" });
+				assert.doesNotMatch(prompt, /never-echo-this-path|AMBER-42/);
+				prompts.add(prompt);
+				return prompt;
+			},
+		});
+		assert.equal(result.kind, "decision", JSON.stringify(result));
+		assert.equal(h.requests.length, 2);
+		assert.equal(h.requests[1]!.toolResults.length, kind === "schema" ? 1 : 0);
+		await assert.rejects(access(join(h.cwd, wrong)));
+	}
+	assert.equal(prompts.size, cases.length);
 });
 
 test("the child's result write never follows a link that replaced the result file", { timeout: 60_000 }, async (t) => {

@@ -51,6 +51,10 @@
     "./private-inquiry": {
       "types": "./dist/private-inquiry.d.ts",
       "import": "./dist/private-inquiry.js"
+    },
+    "./private-inquiry-feedback": {
+      "types": "./dist/private-inquiry-feedback.d.ts",
+      "import": "./dist/private-inquiry-feedback.js"
     }
   },
   "files": [

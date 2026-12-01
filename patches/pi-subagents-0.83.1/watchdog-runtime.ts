@@ -65,6 +65,17 @@ export type WatchdogExecutionProfile =
 			maxHelperCalls?: number;
 	  };
 
+type WatchdogRejectionKind =
+	| "missing-submission"
+	| "mixed-submission"
+	| "multiple-submissions"
+	| "forbidden-tool"
+	| "wrong-destination"
+	| "invalid-arguments"
+	| "duplicate-evidence"
+	| "evidence-budget"
+	| "truncated-response";
+
 export function createWatchdogRuntime() {
 	const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => sdk });
 	return {
@@ -138,7 +149,7 @@ export function createWatchdogRuntime() {
 			const resultFile = resolve(input.resultFile);
 			let active = false;
 			let allowedWrite: string | undefined;
-			let attemptError: string | undefined;
+			let attemptRejection: WatchdogRejectionKind | undefined;
 			let writeFailure: unknown;
 			const evidence = input.profile?.kind === "read-only-evidence";
 			const helperLimit = input.profile?.kind === "read-only-evidence" ? input.profile.maxHelperCalls ?? 10 : 0;
@@ -194,32 +205,37 @@ export function createWatchdogRuntime() {
 						const message = event.message;
 						if (message.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error") return;
 						const calls = message.content.filter((block) => block.type === "toolCall");
-						const call = calls[0];
-						if (calls.length === 1 && call?.name === "write" && message.stopReason !== "length") {
-							const args = call.arguments;
-							if (args && typeof args === "object" && !Array.isArray(args) && typeof args.path === "string" && typeof args.content === "string" && resolve(input.cwd, args.path) === resultFile) {
-								allowedWrite = call.id;
+						const writes = calls.filter((call) => call.name === "write");
+						const write = writes[0];
+						if (message.stopReason === "length") {
+							attemptRejection = "truncated-response";
+						} else if (writes.length > 1) {
+							attemptRejection = "multiple-submissions";
+						} else if (write && calls.length > 1) {
+							attemptRejection = "mixed-submission";
+						} else if (write) {
+							const args = write.arguments;
+							if (!args || typeof args !== "object" || Array.isArray(args) || typeof args.path !== "string" || typeof args.content !== "string") {
+								attemptRejection = "invalid-arguments";
+							} else if (resolve(input.cwd, args.path) !== resultFile) {
+								attemptRejection = "wrong-destination";
+							} else {
+								allowedWrite = write.id;
 								return;
 							}
+						} else if (calls.length === 0) {
+							attemptRejection = "missing-submission";
+						} else if (!evidence || !calls.every((call) => (EVIDENCE_TOOLS as readonly string[]).includes(call.name))) {
+							attemptRejection = "forbidden-tool";
+						} else if (new Set(calls.map((call) => `${call.name}:${JSON.stringify(call.arguments)}`)).size !== calls.length) {
+							attemptRejection = "duplicate-evidence";
+						} else if (helpersAdmitted + calls.length > helperLimit) {
+							attemptRejection = "evidence-budget";
+						} else {
+							helpersAdmitted += calls.length;
+							for (const call of calls) admittedHelpers.add(call.id);
+							return;
 						}
-						if (evidence && calls.length > 0 && message.stopReason !== "length") {
-							// A helper-only batch is admitted whole, or rejected whole before any effect.
-							const helperOnly = calls.every((block) => (EVIDENCE_TOOLS as readonly string[]).includes(block.name));
-							const keys = calls.map((block) => `${block.name}:${JSON.stringify(block.arguments)}`);
-							const duplicate = new Set(keys).size !== keys.length;
-							if (helperOnly && !duplicate && helpersAdmitted + calls.length <= helperLimit) {
-								helpersAdmitted += calls.length;
-								for (const block of calls) admittedHelpers.add(block.id);
-								return;
-							}
-							attemptError = !helperOnly
-								? "A response must be either one write call to the designated result file, or only read/ls/grep/find evidence calls; nothing was executed."
-								: duplicate
-									? "Duplicate evidence calls in one response are not allowed; nothing was executed."
-									: `The evidence lookup budget (${helperLimit}) is exhausted or would be exceeded; nothing was executed. Write the result file now.`;
-							return { message: { ...message, content: message.content.filter((block) => block.type !== "toolCall"), stopReason: "stop" } };
-						}
-						attemptError = "Expected exactly one write call to the designated decision result file, with string path and content.";
 						return { message: { ...message, content: message.content.filter((block) => block.type !== "toolCall"), stopReason: "stop" } };
 					});
 				},
@@ -279,7 +295,7 @@ export function createWatchdogRuntime() {
 				if (active) throw new Error("A private decision response is already running.");
 				active = true;
 				allowedWrite = undefined;
-				attemptError = undefined;
+				attemptRejection = undefined;
 				writeFailure = undefined;
 				admittedHelpers.clear();
 				try {
@@ -290,7 +306,15 @@ export function createWatchdogRuntime() {
 					active = false;
 				}
 			};
-			Object.defineProperty(child, "attemptError", { get: () => attemptError });
+			Object.defineProperty(child, "attemptRejection", { get: () => attemptRejection });
+			// Legacy libraries and adapters may only read the string diagnostic.
+			Object.defineProperty(child, "attemptError", { get: () => {
+				if (attemptRejection === undefined) return;
+				if (attemptRejection === "evidence-budget") return `The evidence lookup budget (${helperLimit}) is exhausted or would be exceeded; nothing was executed. Write the result file now.`;
+				if (attemptRejection === "duplicate-evidence") return "Duplicate evidence calls in one response are not allowed; nothing was executed.";
+				if (evidence && attemptRejection !== "missing-submission" && attemptRejection !== "truncated-response") return "A response must be either one write call to the designated result file, or only read/ls/grep/find evidence calls; nothing was executed.";
+				return "Expected exactly one write call to the designated decision result file, with string path and content.";
+			} });
 			Object.defineProperty(child, "helperCalls", { get: () => helpersAdmitted });
 			return child;
 		},

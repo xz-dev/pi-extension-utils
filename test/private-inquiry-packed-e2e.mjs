@@ -57,6 +57,17 @@ try {
 		await assert.rejects(access(join(runtimeDir, "node_modules", "@earendil-works", name)), `no duplicate ${name}`);
 	}
 
+	await execFileAsync(process.execPath, ["--input-type=module", "--eval", `
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+registerHooks({ resolve(specifier, context, next) {
+	assert.ok(!specifier.startsWith("@earendil-works/") && !specifier.includes("private-inquiry-subagents-runtime") && !specifier.endsWith("private-inquiry/core.js"), specifier);
+	return next(specifier, context);
+} });
+const { runMemoryPrivateInquiry } = await import("pi-extension-utils/private-inquiry-feedback");
+assert.deepEqual(await runMemoryPrivateInquiry({ runAttempt: async () => ({ kind: "decision", decision: true }) }), { kind: "decision", decision: true });
+`], { cwd: installRoot, timeout: 30_000 });
+
 	const host = join(installRoot, "host.mjs");
 	await writeFile(
 		host,

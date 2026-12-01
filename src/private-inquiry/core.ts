@@ -17,6 +17,10 @@ import type {
 	WatchdogRuntime,
 } from "private-inquiry-subagents-runtime/watchdog-runtime";
 
+import { errorMessage, isAbortError, runBoundedAttempts } from "./attempts.js";
+import { createInquiryProgress, type InquiryProgressOptions } from "./presentation.js";
+import type { InquiryRejection } from "./rejection.js";
+
 /**
  * Host-side private inquiry operation — the proven private-decision core
  * (originally the design Decisions 4-7 adapter of
@@ -74,7 +78,7 @@ export const INVALID_ATTEMPT_LIMIT = 3;
 /** Consumer-supplied payload validation result (design D3). */
 export type PayloadValidation<T> =
 	| { readonly valid: true; readonly value: T }
-	| { readonly valid: false; readonly error: string };
+	| { readonly valid: false; readonly error: string; readonly rejection?: Extract<InquiryRejection, { kind: "schema" }> };
 
 /** Safe per-response observation handed to the optional audit callback. */
 export interface PrivateDecisionObservation<T = unknown> {
@@ -85,7 +89,7 @@ export interface PrivateDecisionObservation<T = unknown> {
 	readonly sessionId: string;
 	readonly outcome:
 		| { readonly kind: "valid"; readonly decision: T }
-		| { readonly kind: "invalid"; readonly error: string };
+		| { readonly kind: "invalid"; readonly error: string; readonly rejection?: InquiryRejection };
 }
 
 /**
@@ -126,6 +130,7 @@ export type PrivateDecisionResult<T = unknown> =
 	| {
 			readonly kind: "decision-failed";
 			readonly error: string;
+			readonly rejection?: InquiryRejection;
 			readonly sessionId: string;
 			readonly session?: PrivateSessionEvidence;
 			readonly reconsidered: boolean;
@@ -138,11 +143,12 @@ export type PrivateDecisionResult<T = unknown> =
 	| {
 			readonly kind: "execution-error";
 			readonly error: string;
+			readonly stage?: "setup";
 			readonly sessionId?: string;
 			readonly session?: PrivateSessionEvidence;
 	  };
 
-export interface PrivateDecisionOptions<T = unknown> {
+export interface PrivateDecisionOptions<T = unknown> extends InquiryProgressOptions {
 	readonly runtime: WatchdogRuntime;
 	/** Total whole attempts, including the first. Default 1. */
 	readonly wholeAttemptLimit?: number;
@@ -177,10 +183,10 @@ export interface PrivateDecisionOptions<T = unknown> {
 	) => string;
 	/**
 	 * Correction text appended to the same child after a consumed invalid
-	 * response; receives the safe validator diagnostic and result path. The
-	 * result-file marker is appended to the returned text as for `prompt`.
+	 * response; receives the legacy diagnostic, result path and (when known)
+	 * a structured rejection. The result-file marker is appended as for `prompt`.
 	 */
-	readonly correction: (error: string, resultFile: string) => string;
+	readonly correction: (error: string, resultFile: string, rejection?: InquiryRejection) => string;
 	/**
 	 * Optional semantic review, invoked at most once and only for the valid
 	 * initial candidate — never a replacement. Receives a copy of the flat
@@ -216,30 +222,9 @@ export type PrivateDecisionInput<T = unknown> = Omit<PrivateDecisionOptions<T>, 
 
 type AttemptOutcome<T> =
 	| { readonly kind: "valid"; readonly decision: T }
-	| { readonly kind: "invalid"; readonly error: string }
+	| { readonly kind: "invalid"; readonly error: string; readonly rejection: InquiryRejection }
 	| { readonly kind: "cancelled" }
 	| { readonly kind: "execution-error"; readonly error: string };
-
-function errorMessage(error: unknown): string {
-	try {
-		return error instanceof Error ? error.message : String(error);
-	} catch {
-		return "Unknown private inquiry error.";
-	}
-}
-
-/** Prompt rejections caused by cancellation surface as AbortError. */
-function isAbortError(error: unknown): boolean {
-	try {
-		return (
-			typeof error === "object" &&
-			error !== null &&
-			(error as { name?: unknown }).name === "AbortError"
-		);
-	} catch {
-		return false;
-	}
-}
 
 /**
  * Inspect the final assistant outcome this prompt appended to the child.
@@ -345,11 +330,7 @@ async function openResultFile(
 async function readResultFile<T>(
 	resultFile: string,
 	validate: (payload: unknown) => PayloadValidation<T>,
-): Promise<
-	| { readonly kind: "valid"; readonly decision: T }
-	| { readonly kind: "invalid"; readonly error: string }
-	| { readonly kind: "execution-error"; readonly error: string }
-> {
+): Promise<Exclude<AttemptOutcome<T>, { kind: "cancelled" }>> {
 	// Open without following links and fstat the descriptor: a replaced
 	// directory, symlink, or other non-regular path is a host execution
 	// failure, not a model-format retry.
@@ -374,12 +355,13 @@ async function readResultFile<T>(
 		return {
 			kind: "invalid",
 			error: "decision result file does not contain one complete JSON object.",
+			rejection: { kind: "invalid-payload" },
 		};
 	}
 	const validation = validate(parsed);
 	return validation.valid
 		? { kind: "valid", decision: validation.value }
-		: { kind: "invalid", error: validation.error };
+		: { kind: "invalid", error: validation.error, rejection: validation.rejection ?? { kind: "schema" } };
 }
 
 /** Observer copy of a flat candidate; primitives are already immutable. */
@@ -398,35 +380,43 @@ export async function runPrivateDecision<T>(
 	options: PrivateDecisionInput<T>,
 ): Promise<PrivateDecisionResult<T>> {
 	const { runtime, wholeAttemptLimit = 1, fork } = options;
-	if (wholeAttemptLimit === 1 && typeof runtime !== "function") {
-		return runWholeAttempt(options, runtime);
-	}
-	if (!Number.isSafeInteger(wholeAttemptLimit) || wholeAttemptLimit < 1) {
-		throw new RangeError("wholeAttemptLimit must be a positive safe integer");
-	}
-
 	const cancelled = () => options.signal?.aborted === true || !options.isCurrent();
+	const startProgress = createInquiryProgress(options, wholeAttemptLimit, cancelled);
+	if (wholeAttemptLimit === 1 && typeof runtime !== "function") {
+		const progress = cancelled() ? undefined : startProgress?.(1);
+		try {
+			return await runWholeAttempt(options, runtime, undefined, progress);
+		} finally {
+			progress?.close();
+		}
+	}
 	const budget = fork.profile?.kind === "read-only-evidence"
 		? { remaining: fork.profile.maxHelperCalls ?? 10 }
 		: undefined;
-	for (let attempt = 1; ; attempt++) {
-		if (cancelled()) return { kind: "cancelled" };
-		let result: PrivateDecisionResult<T>;
-		try {
-			const ready = typeof runtime === "function" ? await runtime(attempt) : runtime;
-			if (cancelled()) return { kind: "cancelled" };
-			result = await runWholeAttempt(options, ready, { budget });
-		} catch (error) {
-			if (cancelled() || isAbortError(error)) return { kind: "cancelled" };
-			result = {
-				kind: "execution-error",
-				error: errorMessage(error),
-				session: { kind: "unavailable", reason: "no-session" },
-			};
-		}
-		if (cancelled()) return { kind: "cancelled", ...(result.sessionId === undefined ? {} : { sessionId: result.sessionId }) };
-		if (result.kind === "decision" || result.kind === "cancelled" || attempt === wholeAttemptLimit) return result;
-	}
+	return runBoundedAttempts<PrivateDecisionResult<T>>({
+		limit: wholeAttemptLimit,
+		cancelled,
+		cancel: (settled) => ({ kind: "cancelled", ...(settled?.sessionId === undefined ? {} : { sessionId: settled.sessionId }) }),
+		retry: ({ kind }) => kind !== "decision" && kind !== "cancelled",
+		async run(attempt) {
+			const progress = startProgress?.(attempt);
+			try {
+				const ready = typeof runtime === "function" ? await runtime(attempt) : runtime;
+				if (cancelled()) return { kind: "cancelled" };
+				return await runWholeAttempt(options, ready, { budget }, progress);
+			} catch (error) {
+				if (cancelled() || isAbortError(error)) return { kind: "cancelled" };
+				return {
+					kind: "execution-error",
+					stage: "setup",
+					error: errorMessage(error),
+					session: { kind: "unavailable", reason: "no-session" },
+				};
+			} finally {
+				progress?.close();
+			}
+		},
+	});
 }
 
 /** One owned child and private result location, including their cleanup. */
@@ -434,6 +424,7 @@ async function runWholeAttempt<T>(
 	options: PrivateDecisionInput<T>,
 	runtime: WatchdogRuntime,
 	retrying?: { budget: { remaining: number } | undefined },
+	progress?: ReturnType<NonNullable<ReturnType<typeof createInquiryProgress>>>,
 ): Promise<PrivateDecisionResult<T>> {
 	const { signal } = options;
 	const cancelled = (): boolean =>
@@ -450,6 +441,7 @@ async function runWholeAttempt<T>(
 		return {
 			kind: "execution-error",
 			error: `private decision directory: ${errorMessage(error)}`,
+			stage: "setup",
 			session: { kind: "unavailable", reason: "no-session" },
 		};
 	}
@@ -536,7 +528,7 @@ async function runWholeAttempt<T>(
 		// Initialize the result file to {} before the first attempt.
 		const initError = await resetResultFile();
 		if (initError !== undefined) {
-			return { kind: "execution-error", error: initError };
+			return { kind: "execution-error", stage: "setup", error: initError };
 		}
 
 		try {
@@ -545,6 +537,7 @@ async function runWholeAttempt<T>(
 			return {
 				kind: "execution-error",
 				error: `private agent directory: ${errorMessage(error)}`,
+				stage: "setup",
 			};
 		}
 		if (retrying && cancelled()) return { kind: "cancelled" };
@@ -571,6 +564,7 @@ async function runWholeAttempt<T>(
 			return {
 				kind: "execution-error",
 				error: `private fork: ${errorMessage(error)}`,
+				stage: "setup",
 			};
 		}
 		captureSessionFile(child.sessionFile);
@@ -588,10 +582,23 @@ async function runWholeAttempt<T>(
 			if (cancelled()) return { kind: "cancelled" };
 			const startIndex = ownedChild.messages.length;
 			let promptError: unknown;
+			let observing = true;
+			let unsubscribe: (() => void) | undefined;
+			if (progress) {
+				try {
+					unsubscribe = ownedChild.subscribe((event) => {
+						if (!observing) return;
+						try { progress.event(event); } catch { /* Optional presentation. */ }
+					});
+				} catch { /* A child without a usable observer still runs. */ }
+			}
 			try {
 				await ownedChild.prompt(withResultMarker(text, resultFile, resultTag));
 			} catch (error) {
 				promptError = error;
+			} finally {
+				observing = false;
+				try { unsubscribe?.(); } catch { /* Does not change prompt settlement. */ }
 			}
 			const outcome = assistantTerminalOutcome(ownedChild, startIndex);
 			if (
@@ -622,8 +629,11 @@ async function runWholeAttempt<T>(
 			// Normally settled own response; admitted writes already completed.
 			// The runner's concrete format diagnostic beats generic {}
 			// field validation; provider/host throws stay execution errors.
-			if (typeof ownedChild.attemptError === "string") {
-				return { kind: "invalid", error: ownedChild.attemptError };
+			progress?.setPhase("validating");
+			const rejection = ownedChild.attemptRejection;
+			const diagnostic = ownedChild.attemptError;
+			if (rejection !== undefined || typeof diagnostic === "string") {
+				return { kind: "invalid", error: diagnostic ?? "The result submission was rejected.", rejection: { kind: rejection ?? "unknown" } };
 			}
 			return readResultFile(resultFile, options.validate);
 		};
@@ -638,62 +648,52 @@ async function runWholeAttempt<T>(
 			challengeFeedback?: string,
 		): Promise<
 			| { readonly kind: "decision"; decision: T }
-			| { readonly kind: "decision-failed"; error: string }
+			| { readonly kind: "decision-failed"; error: string; rejection?: InquiryRejection }
 			| { readonly kind: "cancelled" }
 			| { readonly kind: "execution-error"; error: string }
 		> => {
-			let text = options.prompt(resultFile, challengeFeedback);
-			// Notify once before the first authorized prompt of this inquiry,
-			// after the child exists; a throwing callback is an execution
-			// error, not a silently launched model request.
+			const initialPrompt = options.prompt(resultFile, challengeFeedback);
+			// A failing start hook must prevent the first request.
 			try {
 				options.onStarted?.({ inquiry, sessionId });
 			} catch (error) {
 				return { kind: "execution-error", error: errorMessage(error) };
 			}
 			if (cancelled()) return { kind: "cancelled" };
-			for (let response = 0; response < attemptLimit; response++) {
-				// The file is reset to {} before EVERY response attempt: the prior
-				// attempt's admitted writes already settled inside `attempt`, so an
-				// unchanged old object can never decide a later attempt.
-				const attemptInitError = await resetResultFile();
-				if (attemptInitError !== undefined) {
-					return { kind: "execution-error", error: attemptInitError };
-				}
-				const outcome = await attempt(text);
-				if (outcome.kind === "cancelled") return { kind: "cancelled" };
-				if (outcome.kind === "execution-error") return outcome;
-				const observation = outcome;
-				try {
-					options.onResponse?.({
-						inquiry,
-						attempt: response + 1,
-						sessionId,
-						outcome:
-							observation.kind === "valid"
-								? {
-										kind: "valid",
-										decision: shallowCopy(observation.decision),
-									}
-								: { kind: "invalid", error: observation.error },
-					});
-				} catch {
-					// Audit failure never changes accounting or adds requests.
-				}
-				if (observation.kind === "valid") {
-					return {
-						kind: "decision",
-						decision: shallowCopy(observation.decision),
-					};
-				}
-				if (response + 1 >= attemptLimit) {
-					return { kind: "decision-failed", error: observation.error };
-				}
-				if (cancelled()) return { kind: "cancelled" };
-				text = options.correction(observation.error, resultFile);
-			}
-			// Unreachable: the loop bound is `attemptLimit`.
-			return { kind: "decision-failed", error: "invalid decision" };
+			if (!(attemptLimit > 0)) return { kind: "decision-failed", error: "invalid decision" };
+			const final = await runBoundedAttempts<AttemptOutcome<T>>({
+				limit: Math.ceil(attemptLimit),
+				cancelled,
+				cancel: () => ({ kind: "cancelled" }),
+				retry: ({ kind }) => kind === "invalid",
+				async run(ordinal, previous) {
+					const text = previous?.kind === "invalid" ? options.correction(previous.error, resultFile, previous.rejection) : initialPrompt;
+					// Reset after the preceding response and its writes have settled.
+					const initError = await resetResultFile();
+					if (initError !== undefined) return { kind: "execution-error", error: initError };
+					if (cancelled()) return { kind: "cancelled" };
+					progress?.startAnswer(ordinal, Math.ceil(attemptLimit), inquiry);
+					const outcome = await attempt(text);
+					if (outcome.kind === "invalid" || outcome.kind === "valid") {
+						try {
+							options.onResponse?.({
+								inquiry,
+								attempt: ordinal,
+								sessionId,
+								outcome: outcome.kind === "valid"
+									? { kind: "valid", decision: shallowCopy(outcome.decision) }
+									: { kind: "invalid", error: outcome.error, rejection: { ...outcome.rejection } },
+							});
+						} catch {
+							// Audit failure never changes accounting or adds requests.
+						}
+					}
+					return outcome;
+				},
+			});
+			if (final.kind === "valid") return { kind: "decision", decision: shallowCopy(final.decision) };
+			if (final.kind === "invalid") return { kind: "decision-failed", error: final.error, rejection: final.rejection };
+			return final;
 		};
 
 		const initial = await runInquiry("initial");
@@ -711,6 +711,7 @@ async function runWholeAttempt<T>(
 			return {
 				kind: "decision-failed",
 				error: initial.error,
+				...(initial.rejection === undefined ? {} : { rejection: initial.rejection }),
 				sessionId,
 				reconsidered: false,
 			};
@@ -749,6 +750,7 @@ async function runWholeAttempt<T>(
 					return {
 						kind: "decision-failed",
 						error: second.error,
+						...(second.rejection === undefined ? {} : { rejection: second.rejection }),
 						sessionId,
 						reconsidered: true,
 					};
@@ -781,7 +783,7 @@ async function runWholeAttempt<T>(
 			: {
 					kind: "execution-error",
 					error: errorMessage(error),
-					...(child === undefined ? {} : { sessionId: child.sessionId }),
+					...(child === undefined ? { stage: "setup" } : { sessionId: child.sessionId }),
 			  };
 	} finally {
 		signal?.removeEventListener("abort", onSignalAbort);
