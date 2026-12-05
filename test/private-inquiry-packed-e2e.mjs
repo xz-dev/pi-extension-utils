@@ -121,7 +121,9 @@ models.registerProvider("piu-test", {
 const parent = SessionManager.create(cwd, join(cwd, "sessions"));
 const ts = Date.now() - 1000;
 // A real Pi session persists its system state; the private fork inherits it.
-parent.appendMessage({ role: "system", content: "Parent instructions", timestamp: ts });
+parent.appendMessage({ role: "system", content: "Parent instructions", timestamp: ts,
+  toolsAdded: [{ name: "parent_only_tool", description: "Must not survive result-only projection", parameters: { type: "object", properties: {} } }],
+});
 parent.appendMessage({ role: "user", content: "Parent task", timestamp: ts });
 parent.appendMessage({ role: "assistant", content: [{ type: "text", text: "Parent reply" }], stopReason: "stop", provider: "piu-test", api: "openai-completions", model: "local", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: Date.now() });
 const runtime = await createPrivateRuntime();

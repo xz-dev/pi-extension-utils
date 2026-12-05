@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { getCurrentTools } from "@earendil-works/pi-ai";
 import * as sdk from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { createForkContextResolver } from "../shared/fork-context.ts";
@@ -158,6 +159,7 @@ export function createWatchdogRuntime() {
 			// One helper allowance for the whole operation, never reset per attempt.
 			let helpersAdmitted = 0;
 			let workExhausted = false;
+			const hasResultOnlyEvidence = () => input.finishOnHelperExhaustion && evidence && helpersAdmitted >= helperLimit;
 			const admittedHelpers = new Set<string>();
 			const writeResult = async (content: string) => {
 				// Windows has no O_NOFOLLOW: the opened descriptor must also match the link-free lstat identity.
@@ -200,7 +202,7 @@ export function createWatchdogRuntime() {
 						},
 					});
 					pi.on("before_agent_start", () => {
-						if (input.finishOnHelperExhaustion && evidence && helpersAdmitted >= helperLimit) pi.setActiveTools(["write"]);
+						if (hasResultOnlyEvidence()) pi.setActiveTools(["write"]);
 					});
 					// Defense in depth: only calls admitted at message_end ever execute.
 					pi.on("tool_call", (event) => {
@@ -256,9 +258,13 @@ export function createWatchdogRuntime() {
 					pi.on("context", (event) => input.projectContext
 						? { messages: input.projectContext(event.messages) }
 						: undefined);
-					pi.on("context_with_system", (event) => ({
-						messages: projectForkRequest(event.messages, inherited, forkedAt),
-					}));
+					pi.on("context_with_system", (event) => {
+						const messages = projectForkRequest(event.messages, inherited, forkedAt);
+						if (!hasResultOnlyEvidence()) return { messages };
+						// Cached fork projection can retain declarations from the parent prefix.
+						const toolsRemoved = getCurrentTools(messages).filter(({ name }) => name !== "write").map(({ name }) => ({ name }));
+						return { messages: toolsRemoved.length ? [...messages, { role: "system", content: "", toolsRemoved, timestamp: Date.now() }] : messages };
+					});
 					pi.on("before_provider_headers", (event, ctx) => {
 						applyForkSessionAffinity(event.headers, ctx.model, input.parent.getSessionId(), parentModel);
 					});
