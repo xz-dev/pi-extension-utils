@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
  * private fork's own tools execute.
  */
 import assert from "node:assert/strict";
+import { mkdirSync, unlinkSync } from "node:fs";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -133,6 +134,59 @@ function inquire(
 const writeCall = (file: string, answer: string): Call => ({ name: "write", arguments: { path: file, content: JSON.stringify({ answer }) } });
 const write = (file: string, answer: string): Step => ({ calls: [writeCall(file, answer)] });
 const EVIDENCE: ExecutionProfile = { kind: "read-only-evidence" };
+const ONE_HELPER: ExecutionProfile = { kind: "read-only-evidence", maxHelperCalls: 1 };
+const readEvidence: Step = { calls: [{ name: "read", arguments: { path: "notes.txt" } }] };
+
+test("finalization exhaustion returns one invalid attempt, then the normal replacement can submit", async (t) => {
+	const h = await harness(t, (n, file) => n === 1 ? readEvidence : n <= 6 ? { text: "no result" } : write(file, "replacement"));
+	const observed: number[] = [];
+	const result = await inquire(h, ONE_HELPER, undefined, {
+		invalidAttemptLimit: 1,
+		wholeAttemptLimit: 2,
+		onProgress: ({ wholeAttempt }) => { if (observed.at(-1) !== wholeAttempt) observed.push(wholeAttempt); },
+	});
+	assert.equal(result.kind, "decision", JSON.stringify(result));
+	assert.equal(result.decision, "replacement");
+	assert.deepEqual(observed, [1, 2]);
+	assert.equal(h.requests.length, 7);
+	for (const request of h.requests.slice(1, 6)) assert.match(request.serialized, /evidence allowance is exhausted/);
+	assert.doesNotMatch(h.requests[6]!.serialized, /evidence allowance is exhausted/);
+});
+
+test("losing ownership at the last helper or during submit prevents handoff", async (t) => {
+	for (const staleOn of [1, 2]) {
+		let current = true;
+		const h = await harness(t, (n, file) => n === 1 ? readEvidence : write(file, "late"));
+		let prompts = 0;
+		const runtime: PrivateRuntime = { ...h.runtime, async fork(input) {
+			const child = await h.runtime.fork(input);
+			const prompt = child.prompt.bind(child);
+			child.prompt = async (text) => {
+				await prompt(text);
+				if (++prompts === staleOn) current = false;
+			};
+			return child;
+		} };
+		const result = await inquire(h, ONE_HELPER, undefined, { runtime, isCurrent: () => current, wholeAttemptLimit: 2 });
+		assert.equal(result.kind, "cancelled");
+		assert.equal(h.requests.length, staleOn);
+	}
+});
+
+test("provider and result writes fail as execution errors, without another window request", async (t) => {
+	for (const failure of ["provider", "write"]) {
+		const h = await harness(t, (n, file) => {
+			if (n === 1) return readEvidence;
+			if (failure === "provider") throw new Error("provider unavailable");
+			unlinkSync(file);
+			mkdirSync(file);
+			return write(file, "cannot write to a directory");
+		});
+		const result = await inquire(h, ONE_HELPER);
+		assert.equal(result.kind, "execution-error", JSON.stringify(result));
+		assert.equal(h.requests.length, 2);
+	}
+});
 
 test("replacement inherits remaining helper budget and can write at zero", { timeout: 60_000 }, async (t) => {
 	const read: Call = { name: "read", arguments: { path: "notes.txt" } };

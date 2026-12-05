@@ -73,15 +73,17 @@ assert.deepEqual(await runMemoryPrivateInquiry({ runAttempt: async () => ({ kind
 		host,
 		`
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentTools } from "@earendil-works/pi-ai";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { captureAnchor, createPrivateRuntime, runPrivateInquiry } from "pi-extension-utils/private-inquiry";
 
 const cwd = await mkdtemp(join(process.env.PIU_TMP, "piu-private-host-"));
 const models = await ModelRuntime.create({ modelsPath: null });
 let requests = 0;
+let evidenceCase = false;
+const evidenceRequests = [];
 models.registerProvider("piu-test", {
   baseUrl: "http://127.0.0.1:1", apiKey: "k", api: "openai-completions",
   streamSimple: (model, context) => {
@@ -93,10 +95,23 @@ models.registerProvider("piu-test", {
     const answered = serialized.includes('"role":"toolResult"');
     const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
     const base = { role: "assistant", provider: model.provider, api: model.api, model: model.id, timestamp: Date.now(), usage };
-    // After the opt-out smoke, reject three terminal answers, then allow the replacement to write.
-    const message = !answered && file && (requests === 1 || requests >= 5)
-      ? { ...base, content: [{ type: "toolCall", id: "w1", name: "write", arguments: { path: file, content: JSON.stringify({ answer: "forty-two" }) } }], stopReason: "toolUse" }
-      : { ...base, content: [{ type: "text", text: "done" }], stopReason: "stop" };
+    const write = (content) => ({ type: "toolCall", id: "write-" + requests, name: "write", arguments: { path: file, content: JSON.stringify(content) } });
+    const read = (id, path) => ({ type: "toolCall", id, name: "read", arguments: { path } });
+    let content;
+    if (evidenceCase) {
+      evidenceRequests.push({ tools: getCurrentTools(context.messages).map(tool => tool.name), prompt: serialized.includes("Use the evidence already collected"), hasEvidence: serialized.includes("evidence-sentinel"), hasBlockedRead: serialized.includes("must-not-read-sentinel") });
+      switch (evidenceRequests.length) {
+        case 1: content = [read("r1", "evidence.txt"), read("r2", "second.txt")]; break;
+        case 2: content = [read("r3", "blocked.txt"), write({ answer: "wrong mixed result" })]; break;
+        case 3: content = [write({ wrong: "invalid file" })]; break;
+        case 4: content = [{ type: "text", text: "Not a fresh result" }]; break;
+        default: content = [write({ answer: "accepted after finalization" })];
+      }
+    } else {
+      // After the opt-out smoke, reject three terminal answers, then let the replacement write.
+      content = !answered && file && (requests === 1 || requests >= 5) ? [write({ answer: "forty-two" })] : [{ type: "text", text: "done" }];
+    }
+    const message = { ...base, content, stopReason: content[0].type === "toolCall" ? "toolUse" : "stop" };
     const stream = createAssistantMessageEventStream();
     queueMicrotask(() => { stream.push({ type: "start", partial: { ...message, content: [] } }); stream.push({ type: "done", reason: message.stopReason, message }); });
     return stream;
@@ -126,7 +141,17 @@ try {
     attempts.push(attempt);
     return runtime;
   } });
-  console.log(JSON.stringify({ result, firstRequests, recovered, attempts, requests }));
+  const retryRequests = requests;
+  await writeFile(join(cwd, "evidence.txt"), "evidence-sentinel");
+  await writeFile(join(cwd, "second.txt"), "second-sentinel");
+  await writeFile(join(cwd, "blocked.txt"), "must-not-read-sentinel");
+  evidenceCase = true;
+  const finalized = await runPrivateInquiry({
+    ...options,
+    invalidAttemptLimit: 1,
+    fork: { ...options.fork, profile: { kind: "read-only-evidence", maxHelperCalls: 2 } },
+  });
+  console.log(JSON.stringify({ result, firstRequests, recovered, attempts, requests: retryRequests, finalized, evidenceRequests }));
 } finally {
   runtime.dispose();
 }
@@ -151,6 +176,14 @@ try {
 	assert.equal(parsed.recovered.kind, "decision", JSON.stringify(parsed));
 	assert.equal(parsed.recovered.decision, "forty-two");
 	assert.equal(parsed.requests, 5, "one default request, three rejected answers, one replacement answer");
+	assert.equal(parsed.finalized.kind, "decision", JSON.stringify(parsed));
+	assert.equal(parsed.finalized.decision, "accepted after finalization");
+	assert.equal(parsed.evidenceRequests.length, 5, "one investigation round, four result-only rounds and no acknowledgement");
+	assert.ok(parsed.evidenceRequests[0].tools.includes("read"));
+	for (const request of parsed.evidenceRequests.slice(1)) {
+		assert.deepEqual(request.tools, ["write"]);
+		assert.ok(request.prompt && request.hasEvidence && !request.hasBlockedRead, JSON.stringify(request));
+	}
 	assert.equal(parsed.result.session?.kind, "available", "additive session evidence metadata");
 	assert.match(parsed.result.session?.path ?? "", /[\\/]forks[\\/]/, "real native fork locator");
 	console.log(JSON.stringify({ ok: true, packed: JSON.parse(stdout)[0].filename, result: parsed.result.kind, session: parsed.result.session.kind, requests: parsed.requests }));

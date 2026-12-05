@@ -29,7 +29,26 @@ describe("in-memory private inquiry", () => {
 		});
 		const result = await runMemoryPrivateInquiry({ runAttempt });
 		expect(result).toEqual({ kind: "execution-error", error: "provider unavailable" });
-		expect(runAttempt).toHaveBeenCalledExactlyOnceWith(1, undefined);
+		expect(runAttempt).toHaveBeenCalledExactlyOnceWith(1, undefined, expect.objectContaining({ open: expect.any(Function) }));
+	});
+
+	it("lets one memory child finish with its existing evidence and local rejection feedback", async () => {
+		const children: string[][] = [];
+		const result = await runMemoryPrivateInquiry({
+			wholeAttemptLimit: 2,
+			async runAttempt(_attempt, _rejection, finalization) {
+				const child = ["original evidence"];
+				children.push(child);
+				const window = finalization.open();
+				if (window?.next() !== 1) throw new Error("First finalization round missing");
+				child.push("submit now");
+				child.push(buildInquiryCorrection({ kind: "missing-submission" }, { kind: "tool", tool: "submit_question_audit" }));
+				if (window.next() !== 2) throw new Error("Correction round missing");
+				return { kind: "decision", decision: "validated" };
+			},
+		});
+		expect(result).toEqual({ kind: "decision", decision: "validated" });
+		expect(children).toEqual([["original evidence", "submit now", expect.stringContaining("Call submit_question_audit alone")]]);
 	});
 
 	it("uses generic feedback for older adapters without echoing the old error", async () => {

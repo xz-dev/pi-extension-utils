@@ -3,6 +3,7 @@ import { access, lstat, mkdir, mkdtemp, open, rm, } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { errorMessage, isAbortError, runBoundedAttempts } from "./attempts.js";
+import { createInquiryFinalization } from "./finalization.js";
 import { createInquiryProgress } from "./presentation.js";
 /**
  * Host-side private inquiry operation — the proven private-decision core
@@ -172,10 +173,11 @@ export async function runPrivateDecision(options) {
     const { runtime, wholeAttemptLimit = 1, fork } = options;
     const cancelled = () => options.signal?.aborted === true || !options.isCurrent();
     const startProgress = createInquiryProgress(options, wholeAttemptLimit, cancelled);
+    const finalization = createInquiryFinalization();
     if (wholeAttemptLimit === 1 && typeof runtime !== "function") {
         const progress = cancelled() ? undefined : startProgress?.(1);
         try {
-            return await runWholeAttempt(options, runtime, undefined, progress);
+            return await runWholeAttempt(options, runtime, finalization, undefined, progress);
         }
         finally {
             progress?.close();
@@ -195,7 +197,7 @@ export async function runPrivateDecision(options) {
                 const ready = typeof runtime === "function" ? await runtime(attempt) : runtime;
                 if (cancelled())
                     return { kind: "cancelled" };
-                return await runWholeAttempt(options, ready, { budget }, progress);
+                return await runWholeAttempt(options, ready, finalization, { budget }, progress);
             }
             catch (error) {
                 if (cancelled() || isAbortError(error))
@@ -214,7 +216,7 @@ export async function runPrivateDecision(options) {
     });
 }
 /** One owned child and private result location, including their cleanup. */
-async function runWholeAttempt(options, runtime, retrying, progress) {
+async function runWholeAttempt(options, runtime, finalization, retrying, progress) {
     const { signal } = options;
     const cancelled = () => signal?.aborted === true || !options.isCurrent();
     const attemptLimit = options.invalidAttemptLimit ?? INVALID_ATTEMPT_LIMIT;
@@ -329,6 +331,7 @@ async function runWholeAttempt(options, runtime, retrying, progress) {
         try {
             child = await runtime.fork({
                 ...options.fork,
+                finishOnHelperExhaustion: options.fork.profile?.kind === "read-only-evidence",
                 ...(retrying?.budget === undefined ? {} : {
                     profile: { kind: "read-only-evidence", maxHelperCalls: retrying.budget.remaining },
                 }),
@@ -420,6 +423,8 @@ async function runWholeAttempt(options, runtime, retrying, progress) {
                     error: "the prompt settled without an own completed response.",
                 };
             }
+            if (ownedChild.workExhausted)
+                return { kind: "work-exhausted" };
             // Normally settled own response; admitted writes already completed.
             // The runner's concrete format diagnostic beats generic {}
             // field validation; provider/host throws stay execution errors.
@@ -430,6 +435,33 @@ async function runWholeAttempt(options, runtime, retrying, progress) {
                 return { kind: "invalid", error: diagnostic ?? "The result submission was rejected.", rejection: { kind: rejection ?? "unknown" } };
             }
             return readResultFile(resultFile, options.validate);
+        };
+        const submit = async (text) => {
+            if (cancelled())
+                return { kind: "cancelled" };
+            // Reset only after the preceding response and its writes have settled.
+            const initError = await resetResultFile();
+            if (initError !== undefined)
+                return { kind: "execution-error", error: initError };
+            return attempt(text);
+        };
+        const finish = async () => {
+            const window = finalization.open();
+            const instruction = "The evidence allowance is exhausted. Use the evidence already collected and write the result now to the designated result file. Do not call other tools.";
+            let outcome = {
+                kind: "invalid",
+                error: "The private inquiry did not submit a result after using its evidence allowance.",
+                rejection: { kind: "missing-submission" },
+            };
+            for (let round = window?.next(); round !== undefined; round = window?.next()) {
+                const response = await submit(round === 1 ? instruction : `${instruction}\n\n${options.correction(outcome.error, resultFile, outcome.rejection)}`);
+                if (response.kind === "work-exhausted")
+                    return { kind: "execution-error", error: "The child reported new evidence work during finalization." };
+                if (response.kind !== "invalid")
+                    return response;
+                outcome = response;
+            }
+            return outcome;
         };
         /**
          * One inquiry = at most `attemptLimit` consumed responses in the same
@@ -456,14 +488,11 @@ async function runWholeAttempt(options, runtime, retrying, progress) {
                 retry: ({ kind }) => kind === "invalid",
                 async run(ordinal, previous) {
                     const text = previous?.kind === "invalid" ? options.correction(previous.error, resultFile, previous.rejection) : initialPrompt;
-                    // Reset after the preceding response and its writes have settled.
-                    const initError = await resetResultFile();
-                    if (initError !== undefined)
-                        return { kind: "execution-error", error: initError };
                     if (cancelled())
                         return { kind: "cancelled" };
                     progress?.startAnswer(ordinal, Math.ceil(attemptLimit), inquiry);
-                    const outcome = await attempt(text);
+                    const response = await submit(text);
+                    const outcome = response.kind === "work-exhausted" ? await finish() : response;
                     if (outcome.kind === "invalid" || outcome.kind === "valid") {
                         try {
                             options.onResponse?.({

@@ -1,3 +1,4 @@
+import { type InquiryFinalization } from "./private-inquiry/finalization.js";
 import { type InquiryProgressOptions } from "./private-inquiry/presentation.js";
 import type { InquiryRejection } from "./private-inquiry/rejection.js";
 export { formatInquiryFailure, formatInquiryProgress, inquiryFailureSummary, type InquiryProgress, type InquiryProgressOptions } from "./private-inquiry/presentation.js";
@@ -20,5 +21,5 @@ export declare function runMemoryPrivateInquiry<T>(options: InquiryProgressOptio
     readonly wholeAttemptLimit?: number;
     readonly signal?: AbortSignal;
     readonly isCurrent?: () => boolean;
-    readonly runAttempt: (attempt: number, previousInvalid?: InquiryRejection) => Promise<MemoryPrivateInquiryResult<T>>;
+    readonly runAttempt: (attempt: number, previousInvalid: InquiryRejection | undefined, finalization: InquiryFinalization) => Promise<MemoryPrivateInquiryResult<T>>;
 }): Promise<MemoryPrivateInquiryResult<T>>;

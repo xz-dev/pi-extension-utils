@@ -1,4 +1,5 @@
 import { errorMessage, isAbortError, runBoundedAttempts } from "./private-inquiry/attempts.js";
+import { createInquiryFinalization, type InquiryFinalization } from "./private-inquiry/finalization.js";
 import { createInquiryProgress, type InquiryProgressOptions } from "./private-inquiry/presentation.js";
 import type { InquiryRejection } from "./private-inquiry/rejection.js";
 
@@ -17,9 +18,10 @@ export function runMemoryPrivateInquiry<T>(options: InquiryProgressOptions & {
 	readonly wholeAttemptLimit?: number;
 	readonly signal?: AbortSignal;
 	readonly isCurrent?: () => boolean;
-	readonly runAttempt: (attempt: number, previousInvalid?: InquiryRejection) => Promise<MemoryPrivateInquiryResult<T>>;
+	readonly runAttempt: (attempt: number, previousInvalid: InquiryRejection | undefined, finalization: InquiryFinalization) => Promise<MemoryPrivateInquiryResult<T>>;
 }): Promise<MemoryPrivateInquiryResult<T>> {
 	const limit = options.wholeAttemptLimit ?? 1;
+	const finalization = createInquiryFinalization();
 	const cancelled = () => options.signal?.aborted === true || options.isCurrent?.() === false;
 	const startProgress = createInquiryProgress(options, limit, cancelled);
 	return runBoundedAttempts<MemoryPrivateInquiryResult<T>>({
@@ -30,7 +32,7 @@ export function runMemoryPrivateInquiry<T>(options: InquiryProgressOptions & {
 		async run(attempt, previous) {
 			const progress = startProgress?.(attempt);
 			try {
-				return await options.runAttempt(attempt, previous?.kind === "invalid" ? previous.rejection ?? { kind: "unknown" } : undefined);
+				return await options.runAttempt(attempt, previous?.kind === "invalid" ? previous.rejection ?? { kind: "unknown" } : undefined, finalization);
 			} catch (error) {
 				return isAbortError(error) ? { kind: "cancelled" } : { kind: "execution-error", error: errorMessage(error) };
 			} finally {

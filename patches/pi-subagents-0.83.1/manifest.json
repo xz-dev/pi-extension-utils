@@ -7,7 +7,7 @@
       "replacements": [
         {
           "from": "export interface ChildSessionLaunch {\n\tcwd: string;",
-          "to": "export interface ChildSessionLaunch {\n\tcwd: string;\n\tagentDir?: string;\n\t/** Per-child native retry policy: disabled (Continue) or native (Reflect). */\n\tautoRetryPolicy?: ChildRetryPolicy;"
+          "to": "export interface ChildSessionLaunch {\n\tcwd: string;\n\tagentDir?: string;\n\t/** Per-child native retry policy: disabled (Continue) or native (Reflect). */\n\tautoRetryPolicy?: ChildRetryPolicy;\n\t/** Optional private-inquiry boundary after the current tool batch settles. */\n\tshouldEndTurn?: () => boolean;"
         },
         {
           "from": "const agentDir = getAgentDir();",
@@ -15,7 +15,7 @@
         },
         {
           "from": "pinChildCacheRetention(session.agent);\n\t\t\t\t// Pi reports handler failures through onError instead of throwing, so required startup failures must be collected here.",
-          "to": "pinChildCacheRetention(session.agent);\n\t\t\t\tsession.setAutoCompactionEnabled(false);\n\t\t\t\tapplyChildRetryPolicy(session, launch.autoRetryPolicy);\n\t\t\t\t// Pi reports handler failures through onError instead of throwing, so required startup failures must be collected here."
+          "to": "pinChildCacheRetention(session.agent);\n\t\t\t\tsession.setAutoCompactionEnabled(false);\n\t\t\t\tapplyChildRetryPolicy(session, launch.autoRetryPolicy);\n\t\t\t\tif (launch.shouldEndTurn) {\n\t\t\t\t\tconst finishTurn = session.agent.finishTurn;\n\t\t\t\t\tsession.agent.finishTurn = async (turn, signal) => {\n\t\t\t\t\t\tconst decision = await finishTurn?.(turn, signal);\n\t\t\t\t\t\treturn launch.shouldEndTurn?.() ? { action: \"end\" } : decision;\n\t\t\t\t\t};\n\t\t\t\t}\n\t\t\t\t// Pi reports handler failures through onError instead of throwing, so required startup failures must be collected here."
         },
         {
           "from": "export function childSessionHasQueuedMessages(",

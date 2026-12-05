@@ -52,6 +52,8 @@ export interface WatchdogForkInput {
 	anchorId?: string;
 	/** Execution profile; default result-write-only. */
 	profile?: WatchdogExecutionProfile;
+	/** Return to the host after the last helper batch rather than starting another model request. */
+	finishOnHelperExhaustion?: boolean;
 }
 
 /** Built-in read-only local evidence tools admitted by the evidence profile. */
@@ -155,6 +157,7 @@ export function createWatchdogRuntime() {
 			const helperLimit = input.profile?.kind === "read-only-evidence" ? input.profile.maxHelperCalls ?? 10 : 0;
 			// One helper allowance for the whole operation, never reset per attempt.
 			let helpersAdmitted = 0;
+			let workExhausted = false;
 			const admittedHelpers = new Set<string>();
 			const writeResult = async (content: string) => {
 				// Windows has no O_NOFOLLOW: the opened descriptor must also match the link-free lstat identity.
@@ -196,9 +199,17 @@ export function createWatchdogRuntime() {
 							}
 						},
 					});
+					pi.on("before_agent_start", () => {
+						if (input.finishOnHelperExhaustion && evidence && helpersAdmitted >= helperLimit) pi.setActiveTools(["write"]);
+					});
 					// Defense in depth: only calls admitted at message_end ever execute.
 					pi.on("tool_call", (event) => {
-						if (active && (event.toolCallId === allowedWrite || admittedHelpers.has(event.toolCallId))) return;
+						if (active && event.toolName === "write" && event.toolCallId === allowedWrite) return;
+						if (active && event.toolName !== "write" && admittedHelpers.delete(event.toolCallId)) {
+							helpersAdmitted++;
+							workExhausted = input.finishOnHelperExhaustion === true && helpersAdmitted === helperLimit;
+							return;
+						}
 						return { block: true, reason: "Not an admitted private inquiry call." };
 					});
 					pi.on("message_end", (event) => {
@@ -227,12 +238,11 @@ export function createWatchdogRuntime() {
 							attemptRejection = "missing-submission";
 						} else if (!evidence || !calls.every((call) => (EVIDENCE_TOOLS as readonly string[]).includes(call.name))) {
 							attemptRejection = "forbidden-tool";
-						} else if (new Set(calls.map((call) => `${call.name}:${JSON.stringify(call.arguments)}`)).size !== calls.length) {
+						} else if (new Set(calls.map((call) => call.id)).size !== calls.length || new Set(calls.map((call) => `${call.name}:${JSON.stringify(call.arguments)}`)).size !== calls.length) {
 							attemptRejection = "duplicate-evidence";
 						} else if (helpersAdmitted + calls.length > helperLimit) {
 							attemptRejection = "evidence-budget";
 						} else {
-							helpersAdmitted += calls.length;
 							for (const call of calls) admittedHelpers.add(call.id);
 							return;
 						}
@@ -267,6 +277,7 @@ export function createWatchdogRuntime() {
 					storage: { kind: "file", sessionFile },
 					model: input.model,
 					autoRetryPolicy: input.retryPolicy,
+					shouldEndTurn: () => workExhausted,
 					signal: input.signal,
 					tools: evidence ? ["write", ...EVIDENCE_TOOLS] : ["write"],
 					extensionPaths: [],
@@ -297,6 +308,7 @@ export function createWatchdogRuntime() {
 				allowedWrite = undefined;
 				attemptRejection = undefined;
 				writeFailure = undefined;
+				workExhausted = false;
 				admittedHelpers.clear();
 				try {
 					await writeResult("{}");
@@ -316,6 +328,7 @@ export function createWatchdogRuntime() {
 				return "Expected exactly one write call to the designated decision result file, with string path and content.";
 			} });
 			Object.defineProperty(child, "helperCalls", { get: () => helpersAdmitted });
+			Object.defineProperty(child, "workExhausted", { get: () => workExhausted });
 			return child;
 		},
 		dispose: () => factory.dispose(),

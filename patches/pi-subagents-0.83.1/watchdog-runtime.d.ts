@@ -31,6 +31,8 @@ export interface WatchdogForkInput {
 	anchorId?: string;
 	/** Execution profile; default result-write-only. */
 	profile?: WatchdogExecutionProfile;
+	/** Return to the host after the last helper batch rather than starting another model request. */
+	finishOnHelperExhaustion?: boolean;
 }
 
 /**
@@ -69,6 +71,8 @@ export interface WatchdogChildSession {
 	readonly attemptRejection?: WatchdogRejectionKind;
 	/** Helper calls admitted so far in this operation (evidence profile). */
 	readonly helperCalls?: number;
+	/** The preceding prompt stopped at the helper boundary before requesting a result. */
+	readonly workExhausted?: boolean;
 }
 
 export interface WatchdogRuntime {
