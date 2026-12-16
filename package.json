@@ -3,7 +3,7 @@
   "version": "1.1.0",
   "type": "module",
   "description": "Shared process transport, Pi inquiry, semantic-hook, and strict XML utilities for Pi extensions.",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/xz-dev/pi-extension-utils.git"
@@ -61,7 +61,7 @@
     "dist",
     "scripts/prepare-private-runtime.mjs",
     "patches",
-    "LICENSE",
+    "LICENSE", "LICENSE-MIT",
     "README.md",
     "THIRD_PARTY_NOTICES.md"
   ],

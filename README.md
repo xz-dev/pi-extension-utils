@@ -166,3 +166,7 @@ process-domain relies only on the portable `node:net`/`node:crypto` surface and 
 npm ci
 npm run check
 ```
+
+## License
+
+Licensed under [AGPL-3.0-only](LICENSE). Code contributed before 0aae12b was released under the MIT License (see [LICENSE-MIT](LICENSE-MIT)); those notices are retained.
