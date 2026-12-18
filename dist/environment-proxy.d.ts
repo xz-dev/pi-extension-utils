@@ -1,0 +1,6 @@
+import type { Agent as HttpAgent } from "node:http";
+type ProxyEnv = Readonly<Record<string, string | undefined>>;
+export declare function resolveEnvironmentProxy(target: string | URL, env?: ProxyEnv): string | undefined;
+export declare function createWebSocketProxyAgent(proxy: string | undefined): HttpAgent | undefined;
+export declare function createEnvironmentProxyFetch(fetchImpl?: typeof globalThis.fetch, env?: ProxyEnv): typeof globalThis.fetch;
+export {};
