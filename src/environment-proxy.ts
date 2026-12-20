@@ -284,20 +284,35 @@ function proxyRoute(proxyValue: string): Route {
 	return route;
 }
 
+export function validateFixedProxyUrl(value: unknown): string {
+	const url = typeof value === "string" && /^(?:https?|socks(?:4a?|5h?)?):\/\/[^/?#\\\s]/i.test(value)
+		? URL.parse(value) : null;
+	if (url?.hostname && url.port !== "0") {
+		try {
+			decodeURIComponent(url.username);
+			decodeURIComponent(url.password);
+			return url.href;
+		} catch { /* Do not expose the input or parser error. */ }
+	}
+	throw new TypeError("Invalid fixed proxy URL");
+}
+
 export function createEnvironmentProxyFetch(
 	fetchImpl: typeof globalThis.fetch = globalThis.fetch,
 	env?: ProxyEnv,
+	fixedProxy?: string,
 ): typeof globalThis.fetch {
+	const fixedProxyUrl = fixedProxy === undefined ? undefined : validateFixedProxyUrl(fixedProxy);
 	return (input, init) => {
-		if (!envValue(HTTP_PROXY, env) && !envValue(HTTPS_PROXY, env) && !envValue(FALLBACK_PROXY, env)) {
+		if (!fixedProxyUrl && !envValue(HTTP_PROXY, env) && !envValue(HTTPS_PROXY, env) && !envValue(FALLBACK_PROXY, env)) {
 			return fetchImpl(input, init);
 		}
 		const direct = (init as (RequestInit & { dispatcher?: Dispatcher }) | undefined)?.dispatcher ?? directAgent;
 		const signal = init?.signal === null ? undefined : init?.signal ?? (input instanceof Request ? input.signal : undefined);
 		const dispatcher: Pick<Dispatcher, "dispatch"> = {
 			dispatch(opts, handler) {
-				// Fetch keeps this dispatcher across redirects; evaluate the destination on each hop.
-				const proxy = resolveEnvironmentProxy(new URL(opts.origin!), env);
+				// Fetch keeps this dispatcher across redirects: only environment mode resolves each hop.
+				const proxy = fixedProxyUrl ?? resolveEnvironmentProxy(new URL(opts.origin!), env);
 				return proxy ? proxyRoute(proxy).dispatch(opts, handler, signal) : direct.dispatch(opts, handler);
 			},
 		};

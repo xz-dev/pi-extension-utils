@@ -6,8 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { pathToFileURL } from "node:url";
+import { inspect } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createEnvironmentProxyFetch, resolveEnvironmentProxy } from "../src/environment-proxy.js";
+import WebSocket, { WebSocketServer } from "ws";
+import { createEnvironmentProxyFetch, createWebSocketProxyAgent, resolveEnvironmentProxy, validateFixedProxyUrl } from "../src/index.js";
 import { listen, loopbackTls, startHttpProxy, startSocks5Proxy } from "./fixtures/loopback-proxy.js";
 
 const proxyKeys = ["http_proxy", "https_proxy", "ws_proxy", "wss_proxy", "all_proxy", "no_proxy",
@@ -113,6 +115,89 @@ it("re-evaluates NO_PROXY on redirects instead of proxying the second hop", asyn
 	const fetch = createEnvironmentProxyFetch(globalThis.fetch, { HTTP_PROXY: proxy.url, NO_PROXY: new URL(direct.url).host });
 	expect(await (await fetch(redirect.url)).text()).toBe("origin");
 	expect(proxy.forwarded).toEqual([{ url: `${redirect.url}/`, authorization: undefined }]);
+});
+
+it("validates fixed HTTP(S) and SOCKS URLs and rejects invalid values without exposing them", () => {
+	for (const protocol of ["http", "https", "socks", "socks4", "socks4a", "socks5", "socks5h"]) {
+		const url = `${protocol}://proxy.invalid:1080`;
+		expect(validateFixedProxyUrl(url)).toBe(new URL(url).href);
+	}
+	for (const value of [null, [], "", " ", "proxy.invalid:8080", "http:///proxy.invalid", "socks5:///path",
+		"http://user:secret@:8080", "http://proxy.invalid:0", "http://proxy.invalid:65536", "http://proxy.invalid:no",
+		"http://user:%FF@proxy.invalid", "ftp://proxy.invalid", "pac+http://proxy.invalid/proxy.pac", "pac+data:text/plain,DIRECT"]) {
+		expect(() => validateFixedProxyUrl(value)).toThrow(/^Invalid fixed proxy URL$/);
+	}
+	expect(() => createEnvironmentProxyFetch(globalThis.fetch, undefined, "")).toThrow(/^Invalid fixed proxy URL$/);
+});
+
+it.each([false, true])("pins an HTTP to HTTPS redirect to the fixed proxy despite conflicts (TLS proxy: %s)", async (secureProxy) => {
+	setDefaultCACertificates([loopbackTls.cert, ...systemCa]);
+	const [origin, fixed, conflict] = await Promise.all([httpsOrigin(), track(startHttpProxy(secureProxy)), track(startHttpProxy())]);
+	const redirect = await track(listen(createServer((_request, response) => response.writeHead(302, { location: origin.url }).end())));
+	vi.stubEnv("NO_PROXY", "*");
+	vi.stubEnv("HTTPS_PROXY", conflict.url);
+	vi.stubEnv("NPM_CONFIG_PROXY", conflict.url);
+	const env = new Proxy({ NO_PROXY: "*", npm_config_http_proxy: conflict.url, HTTP_PROXY: conflict.url }, {
+		get() { throw new Error("Fixed route read scoped proxy environment"); },
+	});
+	const fetch = createEnvironmentProxyFetch(globalThis.fetch, env, fixed.url);
+	expect(await (await fetch(redirect.url)).text()).toBe("secure origin");
+	expect(fixed.forwarded).toEqual([{ url: `${redirect.url}/`, authorization: undefined }]);
+	expect(fixed.tunnels).toEqual([new URL(origin.url).host]);
+	expect(conflict.forwarded).toEqual([]);
+	expect(conflict.tunnels).toEqual([]);
+});
+
+it("uses the fixed SOCKS proxy for remote DNS even with NO_PROXY=*", async () => {
+	const [origin, fixed, conflict] = await Promise.all([httpOrigin(), track(startSocks5Proxy()), track(startHttpProxy())]);
+	vi.stubEnv("NO_PROXY", "*");
+	vi.stubEnv("HTTP_PROXY", conflict.url);
+	const fetch = createEnvironmentProxyFetch(globalThis.fetch, { NO_PROXY: "*", NPM_CONFIG_HTTP_PROXY: conflict.url }, fixed.url.replace("socks5:", "socks5h:"));
+	expect(await (await fetch(origin.url.replace("127.0.0.1", "proxy-only.invalid"))).text()).toBe("origin");
+	expect(fixed.destinations).toEqual([{ host: "proxy-only.invalid", port: Number(new URL(origin.url).port) }]);
+	expect(conflict.forwarded).toEqual([]);
+});
+
+it("does not fall back when the fixed proxy rejects CONNECT", async () => {
+	setDefaultCACertificates([loopbackTls.cert, ...systemCa]);
+	const originRequest = vi.fn((_request, response) => response.end("origin"));
+	const rejectConnect = vi.fn((_request, socket) => socket.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"));
+	const [origin, fixed, conflict] = await Promise.all([
+		track(listen(createHttpsServer(loopbackTls, originRequest), "https")),
+		track(listen(createServer().on("connect", rejectConnect))),
+		track(startHttpProxy()),
+	]);
+	vi.stubEnv("NO_PROXY", "*");
+	vi.stubEnv("HTTPS_PROXY", conflict.url);
+	const proxy = new URL(fixed.url);
+	proxy.username = "proxy-user";
+	proxy.password = "proxy-secret";
+	const fetch = createEnvironmentProxyFetch(globalThis.fetch, { npm_config_https_proxy: conflict.url }, proxy.href);
+	const error = await fetch(origin.url).catch((reason: unknown) => reason);
+	expect(error).toBeInstanceOf(TypeError);
+	expect(inspect(error, { depth: null })).not.toMatch(/proxy-user|proxy-secret/);
+	expect(rejectConnect).toHaveBeenCalledTimes(1);
+	expect(originRequest).not.toHaveBeenCalled();
+	expect(conflict.tunnels).toEqual([]);
+});
+
+it("uses a validated fixed proxy with createWebSocketProxyAgent despite environment conflicts", async () => {
+	const server = createServer();
+	const wss = new WebSocketServer({ server });
+	const [origin, fixed, conflict] = await Promise.all([track(listen(server)), track(startHttpProxy()), track(startHttpProxy())]);
+	vi.stubEnv("WS_PROXY", conflict.url);
+	vi.stubEnv("NO_PROXY", "*");
+	const agent = createWebSocketProxyAgent(validateFixedProxyUrl(fixed.url));
+	const socket = new WebSocket(origin.url.replace("http:", "ws:"), { agent });
+	try {
+		await once(socket, "open");
+		expect(fixed.tunnels).toEqual([new URL(origin.url).host]);
+		expect(conflict.tunnels).toEqual([]);
+	} finally {
+		socket.terminate();
+		agent?.destroy();
+		wss.close();
+	}
 });
 
 it("SOCKS5 forwards HTTP and SOCKS5h forwards the unresolved hostname", async () => {
