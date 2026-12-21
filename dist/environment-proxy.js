@@ -141,7 +141,22 @@ function pacConnector(proxy) {
         }
     };
 }
-export function createWebSocketProxyAgent(proxy) {
+function checkProxyCa(proxy, proxyCa) {
+    if (proxyCa !== undefined && (!proxyCa || URL.parse(proxy ?? "")?.protocol !== "https:")) {
+        throw new TypeError("Proxy CA requires a fixed HTTPS proxy");
+    }
+}
+export function createWebSocketProxyAgent(proxy, proxyCa) {
+    checkProxyCa(proxy, proxyCa);
+    if (proxy && proxyCa) {
+        // Pass the CA only to the CONNECT agent, never to the origin TLS options.
+        return Object.assign(new NodeProxyAgent(), {
+            async connect(req, options) {
+                const Constructor = await proxies.https[1]();
+                return new Constructor(proxy, { ca: proxyCa }).connect(req, options);
+            },
+        });
+    }
     if (!proxy)
         return undefined;
     if (!URL.parse(proxy)?.protocol.startsWith("pac+"))
@@ -200,8 +215,9 @@ function dispatchTarget({ origin, path }) {
     // A path starting with // still belongs to this origin; don't resolve it as a URL reference.
     return new URL(new URL(origin).origin + path);
 }
-function proxyRoute(proxyValue) {
-    const cached = routes.get(proxyValue);
+function proxyRoute(proxyValue, proxyCa) {
+    const key = JSON.stringify([proxyValue, proxyCa]);
+    const cached = routes.get(key);
     if (cached)
         return cached;
     const proxy = URL.parse(proxyValue);
@@ -217,17 +233,18 @@ function proxyRoute(proxyValue) {
     if (protocol === "http" || protocol === "https") {
         // Node 26 rejects IP literals in TLS SNI. Keep certificate checks against the proxy IP.
         const ipProxy = protocol === "https" && isIP(proxy.hostname.replace(/^\[|\]$/g, ""));
+        const proxyTls = proxyCa ? { ca: proxyCa } : undefined;
         route = new ProxyAgent({
-            uri: proxy.href, proxyTunnel: false, token: authorization,
+            uri: proxy.href, proxyTunnel: false, token: authorization, proxyTls,
             clientFactory: ipProxy ? (origin) => {
-                const connect = buildConnector({});
+                const connect = buildConnector(proxyTls ?? {});
                 return new Pool(origin, { connect: (options, callback) => connect({ ...options, servername: undefined }, callback) });
             } : undefined,
         });
         if (protocol === "https") {
             // Undici only forwards (without CONNECT) when both endpoints use HTTP.
             const tunnel = route;
-            const forward = new Client(proxy.origin);
+            const forward = new Client(proxy.origin, { connect: proxyTls });
             route = {
                 dispatch(opts, handler) {
                     if (new URL(opts.origin).protocol !== "http:")
@@ -295,7 +312,7 @@ function proxyRoute(proxyValue) {
         routes.delete(oldest);
         void previous.close().catch(() => { });
     }
-    routes.set(proxyValue, route);
+    routes.set(key, route);
     return route;
 }
 export function validateFixedProxyUrl(value) {
@@ -311,7 +328,8 @@ export function validateFixedProxyUrl(value) {
     }
     throw new TypeError("Invalid fixed proxy URL");
 }
-export function createEnvironmentProxyFetch(fetchImpl = globalThis.fetch, env, fixedProxy) {
+export function createEnvironmentProxyFetch(fetchImpl = globalThis.fetch, env, fixedProxy, proxyCa) {
+    checkProxyCa(fixedProxy, proxyCa);
     const fixedProxyUrl = fixedProxy === undefined ? undefined : validateFixedProxyUrl(fixedProxy);
     return (input, init) => {
         if (!fixedProxyUrl && !envValue(HTTP_PROXY, env) && !envValue(HTTPS_PROXY, env) && !envValue(FALLBACK_PROXY, env)) {
@@ -323,7 +341,7 @@ export function createEnvironmentProxyFetch(fetchImpl = globalThis.fetch, env, f
             dispatch(opts, handler) {
                 // Fetch keeps this dispatcher across redirects: only environment mode resolves each hop.
                 const proxy = fixedProxyUrl ?? resolveEnvironmentProxy(new URL(opts.origin), env);
-                return proxy ? proxyRoute(proxy).dispatch(opts, handler, signal) : direct.dispatch(opts, handler);
+                return proxy ? proxyRoute(proxy, proxyCa).dispatch(opts, handler, signal) : direct.dispatch(opts, handler);
             },
         };
         const proxied = { ...init, dispatcher };

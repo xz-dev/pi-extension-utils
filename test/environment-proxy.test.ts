@@ -181,13 +181,36 @@ it("does not fall back when the fixed proxy rejects CONNECT", async () => {
 	expect(conflict.tunnels).toEqual([]);
 });
 
-it("uses a validated fixed proxy with createWebSocketProxyAgent despite environment conflicts", async () => {
+it("scopes a fixed HTTPS proxy CA to the proxy and separates cached routes", async () => {
+	const [plain, secure, proxy] = await Promise.all([httpOrigin(), httpsOrigin(), track(startHttpProxy(true))]);
+	const send = createEnvironmentProxyFetch(fetch, {}, proxy.url, loopbackTls.cert);
+	expect((await send(plain.url)).ok).toBe(true);
+	await expect(createEnvironmentProxyFetch(fetch, {}, proxy.url)(plain.url)).rejects.toThrow();
+	await expect(send(secure.url)).rejects.toThrow();
+	expect(proxy.tunnels).toEqual([new URL(secure.url).host]);
+	expect(() => createEnvironmentProxyFetch(fetch, {}, undefined, loopbackTls.cert)).toThrow(/HTTPS proxy/);
+});
+
+it("does not trust the proxy CA for WSS destinations", async () => {
+	const [origin, proxy] = await Promise.all([httpsOrigin(), track(startHttpProxy(true))]);
+	const agent = createWebSocketProxyAgent(proxy.url, loopbackTls.cert);
+	const socket = new WebSocket(origin.url.replace("https:", "wss:"), { agent });
+	try {
+		await expect(once(socket, "open")).rejects.toThrow(/certificate/i);
+		expect(proxy.tunnels).toEqual([new URL(origin.url).host]);
+	} finally {
+		socket.terminate();
+		agent?.destroy();
+	}
+});
+
+it.each([false, true])("fixed WebSocket proxy with environment conflicts (proxy CA: %s)", async (tls) => {
 	const server = createServer();
 	const wss = new WebSocketServer({ server });
-	const [origin, fixed, conflict] = await Promise.all([track(listen(server)), track(startHttpProxy()), track(startHttpProxy())]);
+	const [origin, fixed, conflict] = await Promise.all([track(listen(server)), track(startHttpProxy(tls)), track(startHttpProxy())]);
 	vi.stubEnv("WS_PROXY", conflict.url);
 	vi.stubEnv("NO_PROXY", "*");
-	const agent = createWebSocketProxyAgent(validateFixedProxyUrl(fixed.url));
+	const agent = createWebSocketProxyAgent(validateFixedProxyUrl(fixed.url), tls ? loopbackTls.cert : undefined);
 	const socket = new WebSocket(origin.url.replace("http:", "ws:"), { agent });
 	try {
 		await once(socket, "open");

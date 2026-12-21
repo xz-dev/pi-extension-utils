@@ -4,6 +4,7 @@
 
 - `createEnvironmentProxyFetch(fetch, env)` 保留调用方 fetch，通过 Undici dispatcher 支持 HTTP(S)、SOCKS 和 PAC；包装在 HTTP 压缩器内侧即可保留 `Request` 路径的代理设置。
 - `createEnvironmentProxyFetch(fetch, env, fixedProxy)` 将请求和所有重定向绑定到同一代理，忽略进程及调用方的代理环境变量（含 `NO_PROXY`），代理失败时不换路由。自定义 fetch 仍须转发 Undici `dispatcher`。
+- `createEnvironmentProxyFetch(fetchImpl, env, fixedProxy, proxyCa)` 和 `createWebSocketProxyAgent(proxy, proxyCa)` 可传入 PEM 格式的 `proxyCa`，仅用于固定 HTTPS 代理的 TLS 验证，不改变目标服务器或进程的信任配置。
 - `validateFixedProxyUrl(value)` 返回规范化的固定代理 URL（HTTP、HTTPS、SOCKS、SOCKS4、SOCKS4a、SOCKS5、SOCKS5h；不支持 PAC），无效值抛出不含配置内容的 `TypeError`。固定代理的 WebSocket 调用方可将校验后的 URL 直接传给 `createWebSocketProxyAgent(proxy)`。
 - `resolveEnvironmentProxy(target, env)` 按目标 URL 返回代理配置；环境模式的 WebSocket 调用方传入 `ws:` 或 `wss:` URL，再用 `createWebSocketProxyAgent(proxy)` 创建 `ws` 的 `agent`。
 - [环境变量、绕过规则与 PAC 限制](https://github.com/xz-dev/openai-api-pi-extension/blob/6e2ac8c6e6cd9bf8b52fafbc1d210ec2e91169f5/docs/transports.md#environment-proxies)

@@ -141,7 +141,23 @@ function pacConnector(proxy: string) {
 	};
 }
 
-export function createWebSocketProxyAgent(proxy: string | undefined): HttpAgent | undefined {
+function checkProxyCa(proxy: string | undefined, proxyCa?: string) {
+	if (proxyCa !== undefined && (!proxyCa || URL.parse(proxy ?? "")?.protocol !== "https:")) {
+		throw new TypeError("Proxy CA requires a fixed HTTPS proxy");
+	}
+}
+
+export function createWebSocketProxyAgent(proxy: string | undefined, proxyCa?: string): HttpAgent | undefined {
+	checkProxyCa(proxy, proxyCa);
+	if (proxy && proxyCa) {
+		// Pass the CA only to the CONNECT agent, never to the origin TLS options.
+		return Object.assign(new NodeProxyAgent(), {
+			async connect(req: ClientRequest, options: AgentConnectOptions) {
+				const Constructor = await proxies.https[1]();
+				return new Constructor(proxy, { ca: proxyCa }).connect(req, options);
+			},
+		});
+	}
 	if (!proxy) return undefined;
 	if (!URL.parse(proxy)?.protocol.startsWith("pac+")) return new NodeProxyAgent({ getProxyForUrl: () => proxy });
 	const dial = pacConnector(proxy);
@@ -201,8 +217,9 @@ function dispatchTarget({ origin, path }: Dispatcher.DispatchOptions): URL {
 	return new URL(new URL(origin!).origin + path);
 }
 
-function proxyRoute(proxyValue: string): Route {
-	const cached = routes.get(proxyValue);
+function proxyRoute(proxyValue: string, proxyCa?: string): Route {
+	const key = JSON.stringify([proxyValue, proxyCa]);
+	const cached = routes.get(key);
 	if (cached) return cached;
 	const proxy = URL.parse(proxyValue);
 	if (!proxy) throw new Error("Invalid environment proxy URL");
@@ -215,17 +232,18 @@ function proxyRoute(proxyValue: string): Route {
 	if (protocol === "http" || protocol === "https") {
 		// Node 26 rejects IP literals in TLS SNI. Keep certificate checks against the proxy IP.
 		const ipProxy = protocol === "https" && isIP(proxy.hostname.replace(/^\[|\]$/g, ""));
+		const proxyTls = proxyCa ? { ca: proxyCa } : undefined;
 		route = new ProxyAgent({
-			uri: proxy.href, proxyTunnel: false, token: authorization,
+			uri: proxy.href, proxyTunnel: false, token: authorization, proxyTls,
 			clientFactory: ipProxy ? (origin) => {
-				const connect = buildConnector({});
+				const connect = buildConnector(proxyTls ?? {});
 				return new Pool(origin, { connect: (options, callback) => connect({ ...options, servername: undefined }, callback) });
 			} : undefined,
 		});
 		if (protocol === "https") {
 			// Undici only forwards (without CONNECT) when both endpoints use HTTP.
 			const tunnel = route;
-			const forward = new Client(proxy.origin);
+			const forward = new Client(proxy.origin, { connect: proxyTls });
 			route = {
 				dispatch(opts, handler) {
 					if (new URL(opts.origin!).protocol !== "http:") return tunnel.dispatch(opts, handler);
@@ -280,7 +298,7 @@ function proxyRoute(proxyValue: string): Route {
 		routes.delete(oldest);
 		void previous.close().catch(() => {});
 	}
-	routes.set(proxyValue, route);
+	routes.set(key, route);
 	return route;
 }
 
@@ -301,7 +319,9 @@ export function createEnvironmentProxyFetch(
 	fetchImpl: typeof globalThis.fetch = globalThis.fetch,
 	env?: ProxyEnv,
 	fixedProxy?: string,
+	proxyCa?: string,
 ): typeof globalThis.fetch {
+	checkProxyCa(fixedProxy, proxyCa);
 	const fixedProxyUrl = fixedProxy === undefined ? undefined : validateFixedProxyUrl(fixedProxy);
 	return (input, init) => {
 		if (!fixedProxyUrl && !envValue(HTTP_PROXY, env) && !envValue(HTTPS_PROXY, env) && !envValue(FALLBACK_PROXY, env)) {
@@ -313,7 +333,7 @@ export function createEnvironmentProxyFetch(
 			dispatch(opts, handler) {
 				// Fetch keeps this dispatcher across redirects: only environment mode resolves each hop.
 				const proxy = fixedProxyUrl ?? resolveEnvironmentProxy(new URL(opts.origin!), env);
-				return proxy ? proxyRoute(proxy).dispatch(opts, handler, signal) : direct.dispatch(opts, handler);
+				return proxy ? proxyRoute(proxy, proxyCa).dispatch(opts, handler, signal) : direct.dispatch(opts, handler);
 			},
 		};
 		const proxied = { ...init, dispatcher };
