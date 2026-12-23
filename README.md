@@ -2,6 +2,10 @@
 
 Shared utilities for Pi extensions. The package exposes independent entry points and has no native bindings. Only the `private-inquiry` entry uses a runtime dependency (see below); every other entry point stays dependency-free at runtime and never loads it.
 
+## Private thinking limits
+
+`pi-extension-utils/thinking-cap` exports `capThinkingLevel(parent, cap)` and `skipsThinkingCap(model, exclusions)`. Keep the parent level when the cache guard returns true. Otherwise apply the ceiling (default `medium`, `inherit` disables it). Lower and unknown levels pass through. Exclusions match case-insensitive substrings of `provider/id`; an explicit list replaces the defaults. The policy does not mutate Pi or load a model registry.
+
 ## Semantic hooks
 
 `pi-extension-utils/semantic-hook` validates and publishes neutral best-effort events on Pi's shared `pi:semantic-hook:v1` EventBus channel without importing Pi types or runtime code.
