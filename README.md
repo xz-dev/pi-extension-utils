@@ -11,6 +11,13 @@
 
 此分支从 [插件的传输包](https://github.com/xz-dev/openai-api-pi-extension/tree/6e2ac8c6e6cd9bf8b52fafbc1d210ec2e91169f5/packages/transport) 独立维护。使用 `git+https://github.com/xz-dev/pi-extension-utils.git#<完整提交 SHA>` 安装，无需登录 GitHub Packages。提交前运行 `npm ci && npm run build && npm test`，将 `dist/` 中的 JavaScript 和类型声明一并提交。
 
+## 请求阶段
+
+从 `@xz-dev/ai-transport/progress` 导入，不加载 Node 代理或压缩依赖。
+每个请求创建一个 `createRequestProgress(observer, signal)`。用 `report(phase, transport?)` 上报真实进度：`request`、`connecting`、`waiting`、`waiting output`。无法观测的阶段可以跳过。重试从 `request` 重新开始。
+
+`observeRequestDispatch(send, onDispatch)` 包在压缩器内侧，报告每次 POST 提交给 HTTP 发送器时的编码，不保证服务端已收到。收到响应头或首事件后进入 `waiting output`。将规范化的输出事件交给 `observeOutput(event)`，首次有效文本、推理或工具调用触发 `response`。用 `formatRequestPhase(phase, transport?)` 渲染标签。宿主负责请求结束后的 UI 清理。
+
 ## 来源与许可
 
 实现与契约测试来自 `xz-dev/pi` 的 `072847a42b0e8e7dc15df923e8874a4eeb6a5792`（`@earendil-works/pi-ai` 1.8.0）。原始 MIT 许可和 Earendil Inc. 版权声明见 [LICENSE](LICENSE)。
