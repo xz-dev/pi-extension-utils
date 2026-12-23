@@ -9,6 +9,7 @@ describe("request progress", () => {
 		progress.report("connecting", "WS/full");
 		progress.report("waiting", "WS/full DEFLATE");
 		progress.report("waiting output");
+		progress.report("waiting", "stale");
 		progress.observeOutput({ type: "text_start" });
 		progress.observeOutput({ type: "thinking_delta", delta: "\n\n" });
 		progress.observeOutput({ type: "text_delta", delta: "" });
@@ -23,6 +24,18 @@ describe("request progress", () => {
 			"request", "WS/full · connecting", "WS/full DEFLATE · waiting", "WS/full DEFLATE · waiting output",
 			"WS/full DEFLATE · response", "request", "SSE · waiting", "SSE · response",
 		]);
+	});
+
+	it("handles output already present on a start event and late transport metadata", () => {
+		const labels: string[] = [];
+		const progress = createRequestProgress((phase, transport) => labels.push(formatRequestPhase(phase, transport)));
+		progress.report("waiting output");
+		progress.setTransport("SSE");
+		progress.observeOutput({ type: "text_start", contentIndex: 0, partial: { content: [{ type: "text", text: "hello" }] } });
+		progress.report("waiting");
+		progress.report("request");
+		progress.observeOutput({ type: "thinking_start", contentIndex: 0, partial: { content: [{ type: "thinking", thinking: "thought" }] } });
+		expect(labels).toEqual(["waiting output", "SSE · waiting output", "SSE · response", "request", "response"]);
 	});
 
 	it("ignores late events, isolated observers cannot break requests", () => {

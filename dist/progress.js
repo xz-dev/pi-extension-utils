@@ -16,7 +16,9 @@ export function createRequestProgress(notify, signal) {
         if (!notify || signal?.aborted)
             return;
         // Headers and stream events can both report the same response, even after output begins.
-        if (phase === "response" && next === "waiting output")
+        if (next === "waiting" && (phase === "waiting output" || phase === "response"))
+            return;
+        if (next === "waiting output" && phase === "response")
             return;
         if (next !== "request" && next !== "connecting")
             label ??= transport;
@@ -26,10 +28,27 @@ export function createRequestProgress(notify, signal) {
         transport = label;
         observe(() => notify(next, label));
     }
+    function setTransport(label) {
+        if (!label)
+            transport = undefined;
+        else if (phase)
+            report(phase, label);
+        else
+            transport = label;
+    }
     function observeOutput(event) {
         if (!notify || phase === "response")
             return;
         switch (event.type) {
+            case "text_start":
+            case "thinking_start": {
+                const block = event.contentIndex === undefined ? undefined : event.partial?.content[event.contentIndex];
+                if (block?.type === "text" && block.text?.trim())
+                    report("response");
+                if (block?.type === "thinking" && block.thinking?.trim())
+                    report("response");
+                break;
+            }
             case "toolcall_start":
             case "toolcall_end":
                 report("response");
@@ -46,7 +65,7 @@ export function createRequestProgress(notify, signal) {
                     report("response");
         }
     }
-    return { report, observeOutput };
+    return { report, setTransport, observeOutput };
 }
 /** Wrap the final HTTP sender inside compression. Dispatch does not imply server receipt. */
 export function observeRequestDispatch(send, onDispatch) {
