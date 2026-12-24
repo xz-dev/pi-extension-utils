@@ -13,8 +13,8 @@ import { createInquiryProgress } from "./presentation.js";
  *
  * One whole attempt = one private /var/tmp directory with a result file
  * initialized to `{}`, one child created through `WatchdogRuntime.fork`, and
- * up to two inquiry rounds in that same child (initial plus at most one
- * review-challenged reconsideration). Each round consumes at most
+ * by default up to two inquiry rounds in that child. Opt-in `reviewRounds`
+ * sets a separate bound for repeated semantic review. Each round consumes at most
  * INVALID_ATTEMPT_LIMIT settled model responses; only normally settled
  * responses count as format attempts. Setup, file write/read, provider,
  * cancelled, and stale outcomes are typed failures, never format
@@ -170,7 +170,10 @@ function withResultMarker(text, resultFile, tag) {
 }
 /** Run a logical inquiry, optionally replacing failed whole attempts. */
 export async function runPrivateDecision(options) {
-    const { runtime, wholeAttemptLimit = 1, fork } = options;
+    const { runtime, wholeAttemptLimit = 1, fork, reviewRounds } = options;
+    if (reviewRounds && (options.review || !Number.isSafeInteger(reviewRounds.limit) || reviewRounds.limit < 1 || wholeAttemptLimit !== 1)) {
+        throw new RangeError("reviewRounds requires a positive safe limit, no legacy review and one whole attempt");
+    }
     const cancelled = () => options.signal?.aborted === true || !options.isCurrent();
     const startProgress = createInquiryProgress(options, wholeAttemptLimit, cancelled);
     const finalization = createInquiryFinalization();
@@ -333,7 +336,7 @@ async function runWholeAttempt(options, runtime, finalization, retrying, progres
                 ...options.fork,
                 finishOnHelperExhaustion: options.fork.profile?.kind === "read-only-evidence",
                 ...(retrying?.budget === undefined ? {} : {
-                    profile: { kind: "read-only-evidence", maxHelperCalls: retrying.budget.remaining },
+                    profile: { ...options.fork.profile, kind: "read-only-evidence", maxHelperCalls: retrying.budget.remaining },
                 }),
                 agentDir,
                 resultFile,
@@ -457,7 +460,8 @@ async function runWholeAttempt(options, runtime, finalization, retrying, progres
                 const response = await submit(round === 1 ? instruction : `${instruction}\n\n${options.correction(outcome.error, resultFile, outcome.rejection)}`);
                 if (response.kind === "work-exhausted")
                     return { kind: "execution-error", error: "The child reported new evidence work during finalization." };
-                if (response.kind !== "invalid")
+                // Negotiated submissions count even the first invalid post-lookup answer.
+                if (options.reviewRounds || response.kind !== "invalid")
                     return response;
                 outcome = response;
             }
@@ -539,23 +543,45 @@ async function runWholeAttempt(options, runtime, finalization, retrying, progres
         }
         let candidate = initial.decision;
         let reconsidered = false;
-        // One optional semantic review of the valid initial candidate.
-        if (options.review !== undefined) {
+        const rounds = options.reviewRounds;
+        const limit = rounds?.limit ?? (options.review ? 1 : 0);
+        for (let round = 1; round <= limit; round++) {
             if (cancelled())
                 return { kind: "cancelled", sessionId };
             let feedback;
-            try {
-                // Observer copy: a mutating review cannot alter the candidate.
-                feedback = await options.review(shallowCopy(candidate));
+            if (rounds) {
+                let assessment;
+                try {
+                    assessment = await rounds.assess(shallowCopy(candidate), round);
+                }
+                catch {
+                    assessment = undefined;
+                }
+                if (cancelled())
+                    return { kind: "cancelled", sessionId };
+                if (assessment?.kind === "accept")
+                    break;
+                if (assessment?.kind !== "reject" || typeof assessment.feedback !== "string" || !assessment.feedback.trim()) {
+                    return { kind: "decision-failed", error: "Incomplete review", reviewFailure: "incomplete", sessionId, reconsidered };
+                }
+                if (round === limit) {
+                    return { kind: "decision-failed", error: "Review limit reached", reviewFailure: "rejected", sessionId, reconsidered };
+                }
+                feedback = assessment.feedback;
             }
-            catch {
-                // A review-service failure is incomplete review: release original.
-                feedback = undefined;
+            else {
+                try {
+                    feedback = await options.review?.(shallowCopy(candidate));
+                }
+                catch {
+                    // Preserve the legacy review callback's release-on-error behavior.
+                    feedback = undefined;
+                }
             }
             if (cancelled())
                 return { kind: "cancelled", sessionId };
             if (feedback !== undefined) {
-                // The second inquiry has its own response allowance in the
+                // Each replacement has its own response allowance in the
                 // same child; the superseded candidate never commits.
                 const second = await runInquiry("reconsideration", feedback);
                 if (second.kind === "cancelled") {

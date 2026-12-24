@@ -29,6 +29,8 @@ export interface WatchdogForkInput {
 	projectContext?: (messages: AgentMessage[]) => AgentMessage[];
 	/** Restrict the fork to an explicit anchor entry instead of the current leaf. */
 	anchorId?: string;
+	/** Optional host-authored private system instruction, never part of parent history. */
+	privateRole?: string;
 	/** Execution profile; default result-write-only. */
 	profile?: WatchdogExecutionProfile;
 	/** Return to the host after the last helper batch rather than starting another model request. */
@@ -39,12 +41,13 @@ export interface WatchdogForkInput {
  * result-write-only: exactly one write to the designated file per response.
  * read-only-evidence: additionally admits helper-only batches of built-in
  * read/ls/grep/find, bounded by one operation-wide allowance (default 10).
+ * With evidenceText, only read of exact supplied text snapshots is admitted, never disk reads.
  * Helper turns stay inside one terminal attempt; mixed, duplicate, unknown
  * or over-budget batches are rejected before any effect.
  */
 export type WatchdogExecutionProfile =
 	| { kind: "result-write-only" }
-	| { kind: "read-only-evidence"; maxHelperCalls?: number };
+	| { kind: "read-only-evidence"; maxHelperCalls?: number; evidenceText?: ReadonlyMap<string, string> };
 
 export type WatchdogRejectionKind =
 	| "missing-submission"

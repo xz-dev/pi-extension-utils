@@ -51,6 +51,8 @@ export interface WatchdogForkInput {
 	projectContext?: (messages: AgentMessage[]) => AgentMessage[];
 	/** Restrict the fork to an explicit anchor entry instead of the current leaf. */
 	anchorId?: string;
+	/** Trusted host role text for the private request only. Never derive from evidence. */
+	privateRole?: string;
 	/** Execution profile; default result-write-only. */
 	profile?: WatchdogExecutionProfile;
 	/** Return to the host after the last helper batch rather than starting another model request. */
@@ -66,6 +68,8 @@ export type WatchdogExecutionProfile =
 			kind: "read-only-evidence";
 			/** Executed helper calls allowed across the whole operation. Default 10. */
 			maxHelperCalls?: number;
+			/** If supplied, only read exact host-approved text snapshots, never the filesystem. */
+			evidenceText?: ReadonlyMap<string, string>;
 	  };
 
 type WatchdogRejectionKind =
@@ -155,6 +159,8 @@ export function createWatchdogRuntime() {
 			let attemptRejection: WatchdogRejectionKind | undefined;
 			let writeFailure: unknown;
 			const evidence = input.profile?.kind === "read-only-evidence";
+			const snapshots = input.profile?.kind === "read-only-evidence" && input.profile.evidenceText !== undefined
+				? new Map(input.profile.evidenceText) : undefined;
 			const helperLimit = input.profile?.kind === "read-only-evidence" ? input.profile.maxHelperCalls ?? 10 : 0;
 			// One helper allowance for the whole operation, never reset per attempt.
 			let helpersAdmitted = 0;
@@ -178,6 +184,16 @@ export function createWatchdogRuntime() {
 			const singleResponse: ChildHookExtension = {
 				name: "pi-extension-utils:single-response",
 				factory(pi) {
+					if (snapshots) {
+						pi.registerTool({
+							...sdk.createReadToolDefinition(input.cwd),
+							async execute(_id, args) {
+								const text = snapshots.get(args.path);
+								if (!active || text === undefined) throw new Error("Evidence unavailable.");
+								return { content: [{ type: "text", text }], details: undefined };
+							},
+						});
+					}
 					const writer = sdk.createWriteToolDefinition(input.cwd, {
 						operations: {
 							mkdir: async (path) => {
@@ -238,6 +254,8 @@ export function createWatchdogRuntime() {
 							}
 						} else if (calls.length === 0) {
 							attemptRejection = "missing-submission";
+						} else if (snapshots && !calls.every(({ name, arguments: args }) => name === "read" && typeof args?.path === "string" && snapshots.has(args.path))) {
+							attemptRejection = "forbidden-tool";
 						} else if (!evidence || !calls.every((call) => (EVIDENCE_TOOLS as readonly string[]).includes(call.name))) {
 							attemptRejection = "forbidden-tool";
 						} else if (new Set(calls.map((call) => call.id)).size !== calls.length || new Set(calls.map((call) => `${call.name}:${JSON.stringify(call.arguments)}`)).size !== calls.length) {
@@ -259,7 +277,13 @@ export function createWatchdogRuntime() {
 						? { messages: input.projectContext(event.messages) }
 						: undefined);
 					pi.on("context_with_system", (event) => {
-						const messages = projectForkRequest(event.messages, inherited, forkedAt);
+						let messages = projectForkRequest(event.messages, inherited, forkedAt);
+						if (input.privateRole) {
+							messages = messages.slice();
+							// Preserve the inherited prefix on hosts supporting mid-conversation system messages.
+							const at = messages.findIndex((m) => m.role === "user" && m.timestamp >= forkedAt);
+							messages.splice(at < 0 ? messages.length : at, 0, { role: "system", content: input.privateRole, timestamp: forkedAt });
+						}
 						if (!hasResultOnlyEvidence()) return { messages };
 						// Cached fork projection can retain declarations from the parent prefix.
 						const toolsRemoved = getCurrentTools(messages).filter(({ name }) => name !== "write").map(({ name }) => ({ name }));
@@ -285,7 +309,7 @@ export function createWatchdogRuntime() {
 					autoRetryPolicy: input.retryPolicy,
 					shouldEndTurn: () => workExhausted,
 					signal: input.signal,
-					tools: evidence ? ["write", ...EVIDENCE_TOOLS] : ["write"],
+					tools: snapshots ? ["write", "read"] : evidence ? ["write", ...EVIDENCE_TOOLS] : ["write"],
 					extensionPaths: [],
 					ambientExtensions: false,
 					hooks: [singleResponse, projection],
@@ -330,6 +354,7 @@ export function createWatchdogRuntime() {
 				if (attemptRejection === undefined) return;
 				if (attemptRejection === "evidence-budget") return `The evidence lookup budget (${helperLimit}) is exhausted or would be exceeded; nothing was executed. Write the result file now.`;
 				if (attemptRejection === "duplicate-evidence") return "Duplicate evidence calls in one response are not allowed; nothing was executed.";
+				if (snapshots && attemptRejection === "forbidden-tool") return "Read only listed evidence snapshots by exact name. Nothing was executed.";
 				if (evidence && attemptRejection !== "missing-submission" && attemptRejection !== "truncated-response") return "A response must be either one write call to the designated result file, or only read/ls/grep/find evidence calls; nothing was executed.";
 				return "Expected exactly one write call to the designated decision result file, with string path and content.";
 			} });

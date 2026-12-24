@@ -9,8 +9,8 @@ import type { InquiryRejection } from "./rejection.js";
  *
  * One whole attempt = one private /var/tmp directory with a result file
  * initialized to `{}`, one child created through `WatchdogRuntime.fork`, and
- * up to two inquiry rounds in that same child (initial plus at most one
- * review-challenged reconsideration). Each round consumes at most
+ * by default up to two inquiry rounds in that child. Opt-in `reviewRounds`
+ * sets a separate bound for repeated semantic review. Each round consumes at most
  * INVALID_ATTEMPT_LIMIT settled model responses; only normally settled
  * responses count as format attempts. Setup, file write/read, provider,
  * cancelled, and stale outcomes are typed failures, never format
@@ -101,6 +101,7 @@ export type PrivateDecisionResult<T = unknown> = {
 } | {
     readonly kind: "decision-failed";
     readonly error: string;
+    readonly reviewFailure?: "incomplete" | "rejected";
     readonly rejection?: InquiryRejection;
     readonly sessionId: string;
     readonly session?: PrivateSessionEvidence;
@@ -142,7 +143,7 @@ export interface PrivateDecisionOptions<T = unknown> extends InquiryProgressOpti
     readonly validate: (payload: unknown) => PayloadValidation<T>;
     /**
      * Inquiry prompt text. `definiteChallengeFeedback` is present only for the
-     * one reconsideration inquiry. The JSON-encoded result path in a
+     * reconsideration inquiries. The JSON-encoded result path in a
      * <private_inquiry_result_file> marker is appended to the returned text.
      */
     readonly prompt: (resultFile: string, definiteChallengeFeedback?: string) => string;
@@ -162,6 +163,17 @@ export interface PrivateDecisionOptions<T = unknown> extends InquiryProgressOpti
      * expressed by returning `undefined` from this callback.
      */
     readonly review?: (decision: T) => Promise<string | undefined>;
+    /** Exclusive alternative to review. Every valid candidate needs an explicit
+     * disposition, including the last. The limit includes the initial round. */
+    readonly reviewRounds?: {
+        readonly limit: number;
+        readonly assess: (decision: T, round: number) => Promise<{
+            readonly kind: "accept" | "incomplete";
+        } | {
+            readonly kind: "reject";
+            readonly feedback: string;
+        }>;
+    };
     /**
      * Optional safe per-response audit; receives a copy of the candidate.
      * A throwing callback is swallowed: it must never add model requests or

@@ -107,6 +107,7 @@ function inquire(
 	profile: ExecutionProfile | undefined,
 	signal?: AbortSignal,
 	overrides: Partial<PrivateInquiryInput<string>> = {},
+	privateRole?: string,
 ) {
 	return runPrivateInquiry<string>({
 		runtime: h.runtime,
@@ -117,6 +118,7 @@ function inquire(
 			model: "piu-test/local",
 			retryPolicy: "native",
 			anchorId: captureAnchor(h.parent),
+			...(privateRole ? { privateRole } : {}),
 			...(profile === undefined ? {} : { profile }),
 		},
 		...(signal === undefined ? {} : { signal }),
@@ -136,6 +138,46 @@ const write = (file: string, answer: string): Step => ({ calls: [writeCall(file,
 const EVIDENCE: ExecutionProfile = { kind: "read-only-evidence" };
 const ONE_HELPER: ExecutionProfile = { kind: "read-only-evidence", maxHelperCalls: 1 };
 const readEvidence: Step = { calls: [{ name: "read", arguments: { path: "notes.txt" } }] };
+
+test("snapshot reads never open the matching disk file, including with whole retries enabled", async (t) => {
+	const h = await harness(t, (n, file) => n === 1 ? readEvidence : write(file, "done"));
+	const profile = { ...EVIDENCE, evidenceText: new Map([["notes.txt", "approved excerpt"]]) };
+	const result = await inquire(h, profile, undefined, { wholeAttemptLimit: 2 });
+	assert.equal(result.kind, "decision");
+	assert.match(h.requests[1]!.serialized, /approved excerpt/);
+	assert.doesNotMatch(h.requests[1]!.serialized, /AMBER-42/);
+});
+
+test("snapshot budget spans semantic rounds without extra invalid-result attempts", async (t) => {
+	const h = await harness(t, (n, file) => {
+		if (n === 6) return write(file, "first");
+		if (n <= 11) return readEvidence;
+		return { text: "no submission" };
+	});
+	const result = await inquire(h, { ...EVIDENCE, evidenceText: new Map([["notes.txt", "safe"]]) }, undefined, {
+		reviewRounds: { limit: 3, assess: async () => ({ kind: "reject", feedback: "Check again." }) },
+	});
+	assert.equal(result.kind, "decision-failed");
+	assert.equal(h.requests.length, 14);
+	assert.match(h.requests[11]!.serialized, /evidence allowance is exhausted/i);
+	assert.doesNotMatch(h.requests[13]!.serialized, /AMBER-42/);
+});
+
+test("snapshot mode rejects an entire mixed-path batch and search before effects", async (t) => {
+	const h = await harness(t, (n, file) => {
+		if (n === 1) return { calls: [
+			{ name: "read", arguments: { path: "notes.txt" } },
+			{ name: "read", arguments: { path: "../private" } },
+		] };
+		if (n === 2) return { calls: [{ name: "grep", arguments: { path: ".", pattern: "secret" } }] };
+		return write(file, "done");
+	});
+	const result = await inquire(h, { ...EVIDENCE, evidenceText: new Map([["notes.txt", "approved excerpt"]]) });
+	assert.equal(result.kind, "decision");
+	assert.equal(h.requests.length, 3);
+	assert.deepEqual(h.requests[2]!.toolResults, []);
+	assert.doesNotMatch(h.requests[2]!.serialized, /approved excerpt|AMBER-42/);
+});
 
 test("finalization exhaustion returns one invalid attempt, then the normal replacement can submit", async (t) => {
 	const h = await harness(t, (n, file) => n === 1 ? readEvidence : n <= 6 ? { text: "no result" } : write(file, "replacement"));
@@ -321,6 +363,24 @@ test("setup failure after fork creation preserves the real session locator", { t
 		assert.equal(result.kind, "execution-error");
 		assert.deepEqual(result.session, { kind: "available", path: file });
 	}
+});
+
+test("opt-in private role follows the parent prefix exactly once and never persists to parent", async (t) => {
+	const marker = "Host-only review role";
+	const h = await harness(t, (n, file) => n === 2 ? { text: "invalid" } : write(file, "ok"));
+	const before = h.parent.getBranch();
+	assert.equal((await inquire(h, undefined)).kind, "decision");
+	assert.equal((await inquire(h, undefined, undefined, {}, marker)).kind, "decision");
+	assert.equal(h.requests.length, 3);
+	const baseline = h.requests[0]!.serialized;
+	assert.ok(!baseline.includes(marker));
+	const prefix = baseline.slice(0, baseline.indexOf("Parent task") + "Parent task".length);
+	for (const { serialized } of h.requests.slice(1)) {
+		assert.ok(serialized.startsWith(prefix));
+		assert.equal(serialized.split(marker).length, 2);
+		assert.ok(serialized.indexOf(marker) < serialized.indexOf("Investigate, then write"));
+	}
+	assert.deepEqual(h.parent.getBranch(), before);
 });
 
 test("context_with_system hook applies the fork projection without extension errors", { timeout: 60_000 }, async (t) => {

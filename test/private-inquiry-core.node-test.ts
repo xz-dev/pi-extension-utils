@@ -691,6 +691,54 @@ test("review is skipped entirely for a continue candidate", async (t) => {
 	assert.equal(called, 0);
 });
 
+test("bounded review rechecks replacements in one child and never releases a final rejection", async (t) => {
+	for (const accept of [true, false]) {
+		const { runtime, children } = createFakeRuntime(t, ({ responseIndex }) => ({ write: responseIndex === 2 ? "{}" : VALID_UNLOCK }));
+		const rounds: number[] = [];
+		const result = await runPrivateDecision(baseOptions(runtime, {
+			prompt: (_, feedback) => feedback ?? "Initial",
+			reviewRounds: {
+				limit: 3,
+				async assess(_, round) {
+					rounds.push(round);
+					if (accept && round === 3) return { kind: "accept" };
+					return { kind: "reject", feedback: `Objection ${round}` };
+				},
+			},
+		}));
+		assert.deepEqual(rounds, [1, 2, 3]);
+		assert.equal(children.length, 1);
+		const prompts = children[0]!.prompts;
+		assert.equal(prompts.length, 4);
+		assert.match(prompts[1]!, /Objection 1/);
+		assert.match(prompts[3]!, /Objection 2/);
+		assert.equal(result.kind, accept ? "decision" : "decision-failed");
+		if (result.kind === "decision-failed") assert.equal(result.reviewFailure, "rejected");
+	}
+});
+
+test("bounded review failure cannot approve or consume a semantic retry", async (t) => {
+	for (const mode of ["throw", "empty", "incomplete", "cancel"]) {
+		const { runtime, children } = createFakeRuntime(t, () => ({ write: VALID_UNLOCK }));
+		const controller = new AbortController();
+		const result = await runPrivateDecision(baseOptions(runtime, {
+			signal: controller.signal,
+			reviewRounds: {
+				limit: 3,
+				async assess() {
+					if (mode === "throw") throw new Error("review failed");
+					if (mode === "cancel") controller.abort();
+					if (mode === "empty") return { kind: "reject", feedback: " " };
+					return { kind: "incomplete" };
+				},
+			},
+		}));
+		assert.equal(result.kind, mode === "cancel" ? "cancelled" : "decision-failed");
+		if (result.kind === "decision-failed") assert.equal(result.reviewFailure, "incomplete");
+		assert.equal(children[0]!.prompts.length, 1);
+	}
+});
+
 test("six-response bound: two inquiries share one child, each capped at three", async (t) => {
 	// initial: invalid, invalid, valid unlock (3) → challenge →
 	// reconsideration: invalid, invalid, invalid (3) → decision-failed.
