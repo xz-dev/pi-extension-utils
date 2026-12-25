@@ -30,15 +30,15 @@ async function compress(zlib, codec, body) {
                     zlib.zstdCompress(body, { params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } }, done);
                     break;
                 case "gzip":
-                    zlib.gzip(body, { level: 4 }, done);
+                    zlib.gzip(body, { level: 3 }, done);
                     break;
                 case "deflate":
-                    zlib.deflate(body, { level: 4 }, done);
+                    zlib.deflate(body, { level: 3 }, done);
                     break;
                 case "br":
                     if (typeof zlib.brotliCompress !== "function")
                         return resolve(null);
-                    zlib.brotliCompress(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } }, done);
+                    zlib.brotliCompress(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 1 } }, done);
                     break;
             }
         });

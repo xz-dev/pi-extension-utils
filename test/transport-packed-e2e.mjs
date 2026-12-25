@@ -53,6 +53,8 @@ assert.equal(typeof transport.createRequestCompressionFetch, "function");
 assert.equal(typeof transport.createEnvironmentProxyFetch, "function");
 assert.equal(typeof transport.getWebSocketCompressionPolicy, "function");
 assert.equal(transport.transportLabel("SSE", "gzip, br"), "SSE");
+assert.equal(transport.directionalTransportLabel("SSE", { upload: "zstd", download: "gzip" }), "SSE ↑Zstd ↓gzip");
+assert.equal(transport.directionalTransportLabel("WS/full", { bidirectional: "deflate" }), "WS/full ⇄DEFLATE");
 assert.equal(typeof progress.createRequestProgress, "function");
 assert.equal(typeof progress.observeRequestDispatch, "function");
 console.log("transport-imports-ok");

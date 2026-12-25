@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { describe, expect, it } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
-import { transportLabel } from "../../src/transport/transport-label.js";
+import { directionalTransportLabel, transportLabel } from "../../src/transport/transport-label.js";
 import { getWebSocketCompressionEncoding, getWebSocketCompressionPolicy } from "../../src/transport/websocket-compression.js";
 
 describe("WebSocket compression", () => {
@@ -11,6 +11,10 @@ describe("WebSocket compression", () => {
 		const headers = { authorization: "Bearer fake-a" };
 		const first = await getWebSocketCompressionPolicy(url, headers);
 		expect(first.perMessageDeflate).not.toBe(false);
+		expect(first.perMessageDeflate).toMatchObject({
+			clientNoContextTakeover: true,
+			zlibDeflateOptions: { level: 3 },
+		});
 		first.recordNegotiated("");
 		first.recordNegotiated("permessage-deflate; client_no_context_takeover");
 		expect((await getWebSocketCompressionPolicy(url, headers)).perMessageDeflate).toBe(false);
@@ -42,6 +46,16 @@ describe("WebSocket compression", () => {
 		expect(transportLabel("SSE", "gzip, br")).toBe("SSE");
 	});
 
+	it("directionalTransportLabel separates upload, download, and WebSocket frame evidence", () => {
+		expect(directionalTransportLabel("SSE", { upload: "zstd" })).toBe("SSE ↑Zstd");
+		expect(directionalTransportLabel("SSE", { download: "gzip" })).toBe("SSE ↓gzip");
+		expect(directionalTransportLabel("SSE", { upload: "zstd", download: "gzip" })).toBe("SSE ↑Zstd ↓gzip");
+		expect(directionalTransportLabel("WS/full", { bidirectional: "deflate" })).toBe("WS/full ⇄DEFLATE");
+		expect(directionalTransportLabel("WS/continuation", {})).toBe("WS/continuation");
+		expect(directionalTransportLabel("SSE", { upload: "bogus", download: "gzip" })).toBe("SSE ↓gzip");
+		expect(directionalTransportLabel("SSE", { download: "gzip, br" })).toBe("SSE ↓gzip+Brotli");
+	});
+
 	it.each([true, false])("sends and labels real compressed upload frames only when negotiated: %s", async (supported) => {
 		const server = createServer();
 		const wss = new WebSocketServer({ server, perMessageDeflate: supported });
@@ -70,6 +84,8 @@ describe("WebSocket compression", () => {
 					recordNegotiated(client.extensions);
 					const label = transportLabel("WS/full", getWebSocketCompressionEncoding(client.extensions));
 					expect(label).toBe(supported ? "WS/full DEFLATE" : "WS/full");
+					expect(directionalTransportLabel("WS/full", { bidirectional: getWebSocketCompressionEncoding(client.extensions) }))
+						.toBe(supported ? "WS/full ⇄DEFLATE" : "WS/full");
 					const received = once(peer, "message");
 					client.send(payload);
 					const [body] = await received;

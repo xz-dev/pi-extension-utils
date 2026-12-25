@@ -1,12 +1,44 @@
-const UPLOAD_ENCODING_LABELS = {
+const ENCODING_LABELS = {
     zstd: "Zstd",
     gzip: "gzip",
     deflate: "DEFLATE",
     br: "Brotli",
 };
-/** Append the standard algorithm name only for a known upload encoding. */
+function canonicalEncoding(encoding) {
+    if (!encoding)
+        return undefined;
+    const labels = [];
+    for (const part of encoding.split(",")) {
+        const normalized = (part.trim().split(";", 1)[0] ?? "").toLowerCase();
+        if (!Object.hasOwn(ENCODING_LABELS, normalized))
+            return undefined;
+        const label = ENCODING_LABELS[normalized];
+        if (!labels.includes(label))
+            labels.push(label);
+    }
+    return labels.length ? labels.join("+") : undefined;
+}
+/** Append the standard algorithm name only for an exact known upload encoding token. */
 export function transportLabel(label, encoding) {
-    return encoding && Object.hasOwn(UPLOAD_ENCODING_LABELS, encoding)
-        ? `${label} ${UPLOAD_ENCODING_LABELS[encoding]}`
+    return encoding && Object.hasOwn(ENCODING_LABELS, encoding)
+        ? `${label} ${ENCODING_LABELS[encoding]}`
         : label;
+}
+/**
+ * Append direction-specific compression evidence. Upload is request-body
+ * compression, download is the response Content-Encoding, and bidirectional is
+ * a negotiated WebSocket frame extension.
+ */
+export function directionalTransportLabel(label, encodings) {
+    let result = label;
+    const upload = canonicalEncoding(encodings.upload);
+    const download = canonicalEncoding(encodings.download);
+    const bidirectional = canonicalEncoding(encodings.bidirectional);
+    if (upload)
+        result += ` ↑${upload}`;
+    if (download)
+        result += ` ↓${download}`;
+    if (bidirectional)
+        result += ` ⇄${bidirectional}`;
+    return result;
 }

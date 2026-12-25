@@ -22,7 +22,7 @@ export async function getWebSocketCompressionPolicy(url: string, headers: Constr
 			? false
 			: {
 					clientNoContextTakeover: true,
-					zlibDeflateOptions: { level: 4 },
+					zlibDeflateOptions: { level: 3 },
 				},
 		recordNegotiated(extensions: string): void {
 			if (!getWebSocketCompressionEncoding(extensions)) {

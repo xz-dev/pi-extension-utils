@@ -78,7 +78,7 @@ import {
 import { createRequestProgress, observeRequestDispatch } from "pi-extension-utils/transport/progress";
 ```
 
-Upload compression tries Zstd first and can step down through gzip, DEFLATE, Brotli, and identity when a gateway explicitly rejects an encoding. `transportLabel` appends the exact negotiated upload codec only for a known token.
+`directionalTransportLabel` keeps compression evidence directional: `SSE ↑Zstd` is request-upload compression, `SSE ↓gzip` is a response `Content-Encoding`, and `WS/full ⇄DEFLATE` means the WebSocket handshake negotiated bidirectional `permessage-deflate`. The legacy `transportLabel` remains for compatibility. Upload compression uses Zstd level 3, gzip/DEFLATE level 3, and Brotli quality 1; WebSocket compression uses zlib level 3 with client no-context-takeover. These are conservative interactive-latency defaults, not proof that a remote gateway flushes compressed streams correctly.
 
 ## XML
 

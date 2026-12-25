@@ -1,4 +1,14 @@
-import { brotliDecompressSync, gunzipSync, inflateSync, zstdDecompressSync } from "node:zlib";
+import {
+	brotliCompressSync,
+	brotliDecompressSync,
+	deflateSync,
+	gunzipSync,
+	gzipSync,
+	inflateSync,
+	zstdCompressSync,
+	zstdDecompressSync,
+	constants,
+} from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { createRequestCompressionFetch, getRequestCompressionEncoding } from "../../src/transport/request-compression.js";
 
@@ -62,6 +72,23 @@ describe("request-compression fetch wrapper", () => {
 		expect(calls[0]!.encoding).toBe("zstd");
 		expect(decompress("zstd", calls[0]!.body as Uint8Array)).toBe(BIG_JSON);
 		expect(getRequestCompressionEncoding(res)).toBe("zstd");
+	});
+
+	it("uses latency-oriented upload codec levels", async () => {
+		const origin = "https://latency-levels.test";
+		const { fn, calls } = makeFetch((c) =>
+			c.encoding === "br" ? new Response("{}") : new Response("unsupported content-encoding", { status: 415 }),
+		);
+		await createRequestCompressionFetch(fn)(`${origin}/x`, jsonInit(BIG_JSON));
+		expect(calls.map((c) => c.encoding)).toEqual(["zstd", "gzip", "deflate", "br"]);
+		expect(Buffer.from(calls[0]!.body as Uint8Array)).toEqual(
+			zstdCompressSync(Buffer.from(BIG_JSON), { params: { [constants.ZSTD_c_compressionLevel]: 3 } }),
+		);
+		expect(Buffer.from(calls[1]!.body as Uint8Array)).toEqual(gzipSync(Buffer.from(BIG_JSON), { level: 3 }));
+		expect(Buffer.from(calls[2]!.body as Uint8Array)).toEqual(deflateSync(Buffer.from(BIG_JSON), { level: 3 }));
+		expect(Buffer.from(calls[3]!.body as Uint8Array)).toEqual(
+			brotliCompressSync(Buffer.from(BIG_JSON), { params: { [constants.BROTLI_PARAM_QUALITY]: 1 } }),
+		);
 	});
 
 	it("reports the final actual upload codec after a refusal downgrade", async () => {
