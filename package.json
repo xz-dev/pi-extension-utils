@@ -16,6 +16,18 @@
     "./progress": {
       "types": "./dist/progress.d.ts",
       "import": "./dist/progress.js"
+    },
+    "./transport-label": {
+      "types": "./dist/transport-label.d.ts",
+      "import": "./dist/transport-label.js"
+    },
+    "./request-compression": {
+      "types": "./dist/request-compression.d.ts",
+      "import": "./dist/request-compression.js"
+    },
+    "./websocket-compression": {
+      "types": "./dist/websocket-compression.d.ts",
+      "import": "./dist/websocket-compression.js"
     }
   },
   "files": ["dist/"],
