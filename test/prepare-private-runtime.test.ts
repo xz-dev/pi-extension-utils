@@ -11,8 +11,8 @@ const TEST_TMP = process.platform === "win32" ? tmpdir() : "/var/tmp";
 const execFileAsync = promisify(execFile);
 const root = resolve(import.meta.dirname, "..");
 
-async function runScript(cwd: string) {
-	return execFileAsync(process.execPath, [join(root, "scripts/prepare-private-runtime.mjs")], {
+async function runScript(cwd: string, args: string[] = []) {
+	return execFileAsync(process.execPath, [join(root, "scripts/prepare-private-runtime.mjs"), ...args], {
 		cwd,
 		env: cwd === root ? process.env : { ...process.env, PIU_PRIVATE_RUNTIME_ROOT: cwd },
 	});
@@ -30,6 +30,17 @@ it("prepare-private-runtime patches the pinned runtime with the retry seam", asy
 	expect(check.stdout).toMatch( /private runtime entry loads: function/);
 	// Idempotent: a second run succeeds and verifies hashes.
 	await runScript(root);
+});
+
+it("prepare-private-runtime skips a missing optional runtime unless required", async () => {
+	const temp = await mkdtemp(join(TEST_TMP, "piu-prepare-missing-"));
+	try {
+		const out = await runScript(temp);
+		expect(out.stderr).toMatch(/Skipping optional private-inquiry runtime preparation/);
+		await expect(runScript(temp, ["--required"])).rejects.toThrow(/private pi-subagents runtime dependency is not installed/);
+	} finally {
+		await rm(temp, { recursive: true, force: true });
+	}
 });
 
 it("prepare-private-runtime refuses a shared or linked runtime", async () => {

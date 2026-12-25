@@ -1,6 +1,6 @@
 # pi-extension-utils
 
-Shared utilities for Pi extensions. The package exposes independent entry points and has no native bindings. Only the `private-inquiry` entry uses a runtime dependency (see below); every other entry point stays dependency-free at runtime and never loads it.
+Shared utilities for Pi extensions. The package exposes independent entry points and has no native bindings. Most entry points are dependency-free at runtime; `transport` uses `proxy-agent` and `undici`, while the optional `private-inquiry` runtime is installed and patched only when a consumer explicitly provides it (see below).
 
 ## Private thinking limits
 
@@ -57,6 +57,28 @@ await node.broadcast("work", { kind: "turn-end" });
 The root is the only node that binds endpoints. Children only connect to inherited endpoints. The transport does not own counters, retry policies, idle decisions, watchdog thresholds, or durable delivery.
 
 Startup failures are exposed as `ProcessDomainOpenError` with a stable `code`: `INVALID_DECLARATION`, `AUTHENTICATION_FAILED`, or `CONNECTION_UNAVAILABLE`. Consumers should branch only through `isProcessDomainOpenError()` and `code`; the public error message is sanitized and is not a classification contract.
+
+## Transport
+
+`pi-extension-utils/transport` provides host-independent HTTP upload compression, environment/fixed proxy routing for fetch and WebSocket connectors, WebSocket permessage-deflate negotiation policy, and transport labels. It is independent of the root entry point, so importing it does not load Pi or private-inquiry code.
+
+```ts
+import {
+  createEnvironmentProxyFetch,
+  createRequestCompressionFetch,
+  createWebSocketProxyAgent,
+  getWebSocketCompressionPolicy,
+  transportLabel,
+} from "pi-extension-utils/transport";
+```
+
+`pi-extension-utils/transport/progress` is the browser-safe request-progress entry point. It does not import the Node proxy or compression dependencies:
+
+```ts
+import { createRequestProgress, observeRequestDispatch } from "pi-extension-utils/transport/progress";
+```
+
+Upload compression tries Zstd first and can step down through gzip, DEFLATE, Brotli, and identity when a gateway explicitly rejects an encoding. `transportLabel` appends the exact negotiated upload codec only for a known token.
 
 ## XML
 
@@ -152,7 +174,17 @@ const result = await runPrivateInquiry({
 });
 ```
 
-Requirements and installation: Linux, macOS or Windows (the result file is opened with `O_NOFOLLOW` where available, and on every platform the opened descriptor must match the link-free `lstat` identity of the exact designated path; a link, junction or other replacement is an `execution-error`, never followed), Pi `>=1.3.0` (an optional peer dependency, needed only by this entry). The entry depends on `pi-subagents` pinned to commit `312082429bda07714fe0fe7729fe8d4935de4c5a` under the private package name `private-inquiry-subagents-runtime`. `postinstall`/`prepack` run `scripts/prepare-private-runtime.mjs`, which verifies the upstream source hashes, applies the reviewed patch in `patches/pi-subagents-0.83.1`, strips public Pi discovery metadata and refuses a symlinked or shared runtime copy. Git installs therefore need lifecycle scripts enabled. The runtime package ships TypeScript source, so a Pi extension must import `private-inquiry-subagents-runtime/watchdog-runtime` itself, from its own `.ts` entry graph, and declare that package as a root dependency at the same pin. Pi's loader transpiles only the extension's graph. `createPrivateRuntime()` imports it from this package's compiled `dist`, and Node refuses to strip types under `node_modules`, so it works only where the host transpiles dependencies (tsx, Bun, Deno), as in this package's tests. This is installation and module isolation inside one Pi process, not an OS sandbox.
+Requirements and installation: Linux, macOS or Windows (the result file is opened with `O_NOFOLLOW` where available, and on every platform the opened descriptor must match the link-free `lstat` identity of the exact designated path; a link, junction or other replacement is an `execution-error`, never followed), Pi `>=1.3.0` (an optional peer dependency, needed only by this entry). The file-mode runtime is the optional peer `private-inquiry-subagents-runtime` 0.83.1: `pi-subagents` pinned to commit `312082429bda07714fe0fe7729fe8d4935de4c5a` under that private package name. It is not required by `transport` or the other entry points. A private-inquiry consumer must declare that package as a root dependency at the same pin:
+
+```json
+{
+  "dependencies": {
+    "private-inquiry-subagents-runtime": "git+https://github.com/nicobailon/pi-subagents.git#312082429bda07714fe0fe7729fe8d4935de4c5a"
+  }
+}
+```
+
+When that optional runtime is present, `postinstall` runs `scripts/prepare-private-runtime.mjs`, which verifies the upstream source hashes, applies the reviewed patch in `patches/pi-subagents-0.83.1`, strips public Pi discovery metadata and refuses a symlinked or shared runtime copy. Private-inquiry consumers therefore need lifecycle scripts enabled. When it is absent, the install-time script cleanly skips patching so transport-only consumers do not need the private runtime. This repository's own `prepack` runs the script with `--required` and still fails if its development copy is missing. The runtime package ships TypeScript source, so a Pi extension must import `private-inquiry-subagents-runtime/watchdog-runtime` itself, from its own `.ts` entry graph. Pi's loader transpiles only the extension's graph. `createPrivateRuntime()` imports it from this package's compiled `dist`, and Node refuses to strip types under `node_modules`, so it works only where the host transpiles dependencies (tsx, Bun, Deno), as in this package's tests. This is installation and module isolation inside one Pi process, not an OS sandbox.
 
 ## Private inquiry feedback
 
@@ -168,8 +200,11 @@ process-domain relies only on the portable `node:net`/`node:crypto` surface and 
 
 ```sh
 npm ci
-npm run check
+npm run setup:private  # installs the optional private runtime only for this development checkout
+npm run check          # also runs setup:private first
 ```
+
+The private runtime is deliberately not a devDependency in the manifest. npm prepares every Git dependency with dev dependencies when lifecycle scripts exist; keeping the runtime outside the manifest prevents a transport-only Git-pin consumer from fetching it into npm's temporary preparation checkout. `npm run setup:private` installs the exact reviewed pin with `--no-save --no-package-lock` for local development, and strict `prepack` still fails if that copy is absent.
 
 ## License
 

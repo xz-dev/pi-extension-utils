@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 const repoRoot = resolve(import.meta.dirname, "..");
 const manifest = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
+const privateRuntimeCommit = JSON.parse(await readFile(join(repoRoot, "patches/pi-subagents-0.83.1/manifest.json"), "utf8")).commit;
 // npm is npm.cmd on Windows, which execFile cannot start; run npm's own CLI script via node.
 const npm = (args, options) =>
 	process.env.npm_execpath
@@ -31,8 +32,8 @@ try {
 	});
 	const tarball = join(packDir, JSON.parse(stdout)[0].filename);
 	await npm(["init", "-y"], { cwd: installRoot, timeout: 30_000 });
-	// Production-only install: lifecycle scripts run (postinstall prepares the
-	// private runtime); the Git dependency is transitive to this temp root.
+	// Production-only install: lifecycle scripts run. The private runtime is an
+	// optional peer, so this private-inquiry consumer explicitly installs it.
 	await npm([
 			"install",
 			"--omit=dev",
@@ -40,6 +41,7 @@ try {
 			"--no-fund",
 			"--allow-git=all",
 			tarball,
+			`private-inquiry-subagents-runtime@git+https://github.com/nicobailon/pi-subagents.git#${privateRuntimeCommit}`,
 			`@earendil-works/pi-coding-agent@${manifest.devDependencies["@earendil-works/pi-coding-agent"]}`,
 		],
 		{ cwd: installRoot, timeout: 300_000, maxBuffer: 16 * 1024 * 1024 },

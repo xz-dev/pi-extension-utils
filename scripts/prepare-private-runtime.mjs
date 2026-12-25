@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const root = process.env.PIU_PRIVATE_RUNTIME_ROOT ?? packageRoot;
 const patch = join(packageRoot, "patches/pi-subagents-0.83.1");
+const required = process.argv.includes("--required");
 
 // Node resolution order from this package: its own node_modules, then each
 // ancestor's (npm hoists a tarball/Git install's dependency next to us).
@@ -16,10 +17,16 @@ async function locateDependency(start) {
 	for (let dir = start; ; dir = dirname(dir)) {
 		const candidate = join(dir, "node_modules/private-inquiry-subagents-runtime");
 		if (await access(join(candidate, "package.json")).then(() => true, () => false)) return candidate;
-		if (dirname(dir) === dir) throw new Error("The private pi-subagents runtime dependency is not installed.");
+		if (dirname(dir) === dir) return undefined;
 	}
 }
 const dependency = await locateDependency(root);
+if (!dependency) {
+	const message = "The private pi-subagents runtime dependency is not installed.";
+	if (required) throw new Error(message);
+	console.error(`${message} Skipping optional private-inquiry runtime preparation.`);
+	process.exit(0);
+}
 // Neither the package nor its node_modules may be a link (or junction). A
 // whole-path realpath comparison would also reject Windows 8.3 short names.
 for (const path of [dependency, dirname(dependency)])
