@@ -15,10 +15,10 @@ const npm = (args, options) =>
     ? execFileAsync(process.execPath, [process.env.npm_execpath, ...args], options)
     : execFileAsync("npm", args, options);
 
-// The root package declares this runtime as an optional peer. Current npm can
-// treat an explicit same-name install in that root as already satisfied even
-// when it is absent, so build a small isolated consumer and copy the exact
-// production closure into the development checkout.
+// Keep the private runtime outside the manifest dependency set so npm's Git
+// preparation never fetches it for transport-only consumers. Build a small
+// isolated consumer and copy the exact production closure into this
+// development checkout.
 const temp = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/var/tmp", "piu-private-runtime-setup-"));
 try {
   await writeFile(join(temp, "package.json"), '{"name":"piu-private-runtime-setup","private":true,"type":"module"}\n');

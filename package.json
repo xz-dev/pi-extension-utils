@@ -116,17 +116,5 @@
   },
   "overrides": {
     "undici": "8.12.3"
-  },
-  "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.3.0",
-    "private-inquiry-subagents-runtime": "0.83.1"
-  },
-  "peerDependenciesMeta": {
-    "@earendil-works/pi-coding-agent": {
-      "optional": true
-    },
-    "private-inquiry-subagents-runtime": {
-      "optional": true
-    }
   }
 }
