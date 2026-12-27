@@ -20,7 +20,7 @@ async function runScript(cwd: string, args: string[] = []) {
 
 it("prepare-private-runtime patches the pinned runtime with the retry seam", async () => {
 	const out = await runScript(root);
-	expect(out.stderr).toMatch( /Prepared private pi-subagents 0.83.1 \(312082429bda07714fe0fe7729fe8d4935de4c5a\)/);
+	expect(out.stderr).toContain("Prepared private pi-subagents 0.91.0 (ada4dc147625ea31552940842c69357b9e1c5483)");
 	// Entry loads through tsx from this package's node_modules.
 	const check = await execFileAsync(process.execPath, [
 		"--import",

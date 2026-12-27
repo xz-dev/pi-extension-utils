@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const patchManifest = JSON.parse(await readFile(join(packageRoot, "patches/pi-subagents-0.83.1/manifest.json"), "utf8"));
+const patchManifest = JSON.parse(await readFile(join(packageRoot, "patches/pi-subagents-0.91.0/manifest.json"), "utf8"));
 const spec = `private-inquiry-subagents-runtime@git+https://github.com/nicobailon/pi-subagents.git#${patchManifest.commit}`;
 // npm is npm.cmd on Windows, which execFile cannot start; run npm's CLI through Node.
 const npm = (args, options) =>

@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 const repoRoot = resolve(import.meta.dirname, "..");
 const manifest = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
-const privateRuntimeCommit = JSON.parse(await readFile(join(repoRoot, "patches/pi-subagents-0.83.1/manifest.json"), "utf8")).commit;
+const privateRuntimeCommit = JSON.parse(await readFile(join(repoRoot, "patches/pi-subagents-0.91.0/manifest.json"), "utf8")).commit;
 // npm is npm.cmd on Windows, which execFile cannot start; run npm's own CLI script via node.
 const npm = (args, options) =>
 	process.env.npm_execpath

@@ -139,19 +139,19 @@ export function createWatchdogRuntime() {
 				fail(`Invalid private fork session: ${error instanceof Error ? error.message : String(error)}`, error);
 			}
 			let forkedAt: number;
-			let messages;
+			let parentProjection;
 			try {
 				forkedAt = Date.parse(manager!.getHeader()?.timestamp ?? "");
 				if (!Number.isFinite(forkedAt)) throw new Error("Invalid private fork timestamp.");
-				messages = manager!.buildSessionProjection().messages;
+				parentProjection = manager!.buildSessionProjection();
 			} catch (error) {
 				fail(error instanceof Error ? error.message : String(error), error);
 			}
 			// This frozen projection predates child creation; a compaction checkpoint
 			// can share the fork's millisecond and still belongs to the parent.
-			const inherited = systemMessagesBefore(messages!, Number.POSITIVE_INFINITY);
+			const inherited = systemMessagesBefore(parentProjection!.messages, Number.POSITIVE_INFINITY);
 			if (inherited.length === 0) fail("The parent has no inheritable system state.");
-			const parentModel = modelBefore(messages!, Number.POSITIVE_INFINITY);
+			const parentModel = modelBefore(parentProjection!.entries, Number.POSITIVE_INFINITY);
 			const cacheKey = deriveForkPromptCacheKey(input.parent.getSessionId());
 			const resultFile = resolve(input.resultFile);
 			let active = false;
