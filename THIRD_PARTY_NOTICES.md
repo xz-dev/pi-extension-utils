@@ -32,7 +32,7 @@ SOFTWARE.
 
 ## pi-subagents (MIT)
 
-`private-inquiry-subagents-runtime` is `pi-subagents` 0.83.1 by Nico Bailon (https://github.com/nicobailon/pi-subagents), pinned to commit `312082429bda07714fe0fe7729fe8d4935de4c5a`. It is distributed under the MIT License, a copy of which is included in the installed dependency. The reviewed modifications applied at install time are in `patches/pi-subagents-0.83.1`.
+`private-inquiry-subagents-runtime` is `pi-subagents` 0.91.0 by Nico Bailon (https://github.com/nicobailon/pi-subagents), pinned to commit `ada4dc147625ea31552940842c69357b9e1c5483`. It is distributed under the MIT License, a copy of which is included in the installed dependency. The reviewed modifications applied at install time are in `patches/pi-subagents-0.91.0`.
 
 ## AGPL/MIT duality in this repository
 
