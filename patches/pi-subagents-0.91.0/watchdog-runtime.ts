@@ -83,6 +83,9 @@ type WatchdogRejectionKind =
 	| "evidence-budget"
 	| "truncated-response";
 
+// The downstream SDK holds a file descriptor and an occupancy lock until close().
+type ForkManager = sdk.SessionManager & { close?(): void };
+
 export function createWatchdogRuntime() {
 	const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => sdk });
 	return {
@@ -92,6 +95,7 @@ export function createWatchdogRuntime() {
 			// boundary — before the resolver reads/sanitizes the file — so ANY
 			// later setup failure can still carry the real retained JSONL path.
 			let forkSessionFile: string | undefined;
+			let manager: ForkManager | undefined;
 			const resolver = createForkContextResolver(
 				{
 					getSessionFile: () => input.parent.getSessionFile(),
@@ -101,20 +105,24 @@ export function createWatchdogRuntime() {
 				{
 					runDirName: randomUUID,
 					openSession: (file, dir) => {
-						const manager = sdk.SessionManager.open(file, dir, input.cwd);
+						const source: ForkManager = sdk.SessionManager.open(file, dir, input.cwd);
 						return {
 							createBranchedSession: (leafId: string) => {
-								const created = manager.createBranchedSession(leafId);
-								if (created) forkSessionFile = created;
-								return created;
+								try {
+									forkSessionFile = source.createBranchedSession(leafId);
+									return forkSessionFile;
+								} finally {
+									source.close?.();
+								}
 							},
-							getHeader: () => manager.getHeader?.(),
-							getEntries: () => manager.getEntries?.(),
+							getHeader: () => source.getHeader(),
+							getEntries: () => source.getEntries(),
 						};
 					},
 				},
 			);
 			const fail = (message: string, cause?: unknown): never => {
+				manager?.close?.();
 				if (forkSessionFile !== undefined) {
 					throw new WatchdogForkSetupError(message, forkSessionFile, { cause });
 				}
@@ -132,7 +140,6 @@ export function createWatchdogRuntime() {
 				fail(error instanceof Error ? error.message : String(error), error);
 			}
 			if (!sessionFile) throw new Error("The private inquiry requires a full fork.");
-			let manager: sdk.SessionManager;
 			try {
 				manager = sdk.SessionManager.open(sessionFile, undefined, input.cwd);
 			} catch (error) {
@@ -304,7 +311,8 @@ export function createWatchdogRuntime() {
 					projectTrusted: false,
 					parentProviderRegistry: input.parentProviderRegistry,
 					parentSessionFile: input.parent.getSessionFile(),
-					storage: { kind: "file", sessionFile },
+					// The child owns the already inspected fork, not another copy of its transcript.
+					storage: { kind: "file", sessionFile, manager },
 					model: input.model,
 					autoRetryPolicy: input.retryPolicy,
 					shouldEndTurn: () => workExhausted,
@@ -328,9 +336,15 @@ export function createWatchdogRuntime() {
 			} catch (error) {
 				// Child startup failed after the fork JSONL was created: retain
 				// the known locator on the typed error for failure evidence.
-				if (error instanceof WatchdogForkSetupError) throw error;
-				fail(`Private child startup: ${error instanceof Error ? error.message : String(error)}`, error);
+				if (error instanceof WatchdogForkSetupError) {
+					manager?.close?.();
+					throw error;
+				}
+				return fail(`Private child startup: ${error instanceof Error ? error.message : String(error)}`, error);
 			}
+			const dispose = child.dispose;
+			let disposed: Promise<void> | undefined;
+			child.dispose = () => disposed ??= dispose().finally(() => manager?.close?.());
 			const prompt = child.prompt;
 			child.prompt = async (text) => {
 				if (active) throw new Error("A private decision response is already running.");

@@ -6,8 +6,24 @@
       "sha256": "a3bb2bc2988044ccbc426bdccda8d04239b013159e084c6c9ae9edeaa038e537",
       "replacements": [
         {
+          "from": "let loading: Promise<unknown> = Promise.resolve();",
+          "to": "let loading: Promise<void> = Promise.resolve();"
+        },
+        {
+          "from": "const opened = loading.catch(() => {}).then(open);\n\t\t\tloading = opened;",
+          "to": "const opened = loading.then(open);\n\t\t\t// Serialize startup without retaining the last child and its entire history.\n\t\t\tloading = opened.then(() => {}, () => {});"
+        },
+        {
           "from": "export interface ChildSessionLaunch {\n\tcwd: string;",
           "to": "export interface ChildSessionLaunch {\n\tcwd: string;\n\tagentDir?: string;\n\t/** Per-child native retry policy: disabled (Continue) or native (Reflect). */\n\tautoRetryPolicy?: ChildRetryPolicy;\n\t/** Optional private-inquiry boundary after the current tool batch settles. */\n\tshouldEndTurn?: () => boolean;"
+        },
+        {
+          "from": "{ kind: \"file\"; sessionFile: string }",
+          "to": "{ kind: \"file\"; sessionFile: string; manager?: ReturnType<PiCodingAgentModule[\"SessionManager\"][\"open\"]> }"
+        },
+        {
+          "from": "? pi.SessionManager.open(launch.storage.sessionFile, undefined, launch.cwd)",
+          "to": "? launch.storage.manager ?? pi.SessionManager.open(launch.storage.sessionFile, undefined, launch.cwd)"
         },
         {
           "from": "const agentDir = getAgentDir();",

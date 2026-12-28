@@ -10,6 +10,8 @@ import { mkdirSync, unlinkSync } from "node:fs";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { queryObjects } from "node:v8";
 
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { ExtensionRunner, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -421,6 +423,38 @@ test("context_with_system hook applies the fork projection without extension err
 	// generated preamble/rules/docs sections as top-level system entries.
 	assert.match(sent, /subagent_instructions/, "fork projection applied");
 	assert.doesNotMatch(sent, /"preamble":/, "no child-generated system prompt sections");
+});
+
+test("overlapping inquiries load each child once and release both histories after disposal", async (t) => {
+	const h = await harness(t, () => ({ text: "unused" }));
+	const opened: WeakRef<SessionManager>[] = [];
+	const originalOpen = SessionManager.open;
+	SessionManager.open = (...args) => {
+		const manager = originalOpen(...args);
+		if (args[0] !== h.parent.getSessionFile()) opened.push(new WeakRef(manager));
+		return manager;
+	};
+	async function overlap() {
+		const children = await Promise.all([1, 2].map((n) => h.runtime.fork({
+			parent: h.parent, parentProviderRegistry: h.models, cwd: h.cwd, agentDir: join(h.cwd, "agent"),
+			resultFile: join(h.cwd, `result-${n}.json`), model: "piu-test/local", retryPolicy: "native",
+		})));
+		try {
+			assert.notEqual(children[0]!.sessionId, children[1]!.sessionId);
+		} finally {
+			await Promise.all(children.map((child) => child.dispose()));
+		}
+	}
+	try {
+		await overlap();
+	} finally {
+		SessionManager.open = originalOpen;
+	}
+	// WeakRefs survive their creation turn. queryObjects forces a full GC without --expose-gc.
+	await setImmediate();
+	queryObjects(SessionManager, { format: "count" });
+	assert.equal(opened.filter((ref) => ref.deref()).length, 0, "a disposed child still owns its transcript");
+	assert.equal(opened.length, 2, "the projection and the child must share the same fork");
 });
 
 test("a post-create resolver failure keeps the real restored fork locator", { timeout: 60_000 }, async (t) => {
