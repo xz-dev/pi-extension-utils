@@ -1045,6 +1045,38 @@ test("setup failure before any fork reports no session", async () => {
 	assert.deepEqual(result.session, { kind: "unavailable", reason: "no-session" });
 });
 
+test("a fork size limit stops replacements and preserves the first child's evidence", async (t) => {
+	const { file } = await sessionFixture(t);
+	const { WatchdogForkSetupError } = await import("private-inquiry-subagents-runtime/watchdog-runtime");
+	let forks = 0;
+	const runtime: WatchdogRuntime = {
+		async fork() {
+			forks++;
+			const limit = Object.assign(new RangeError("too large"), { code: "ERR_STRING_TOO_LONG" });
+			throw new WatchdogForkSetupError("setup failed", file, { cause: new Error("fork failed", { cause: limit }) });
+		},
+		async dispose() {},
+	};
+	const result = await runPrivateDecision(baseOptions(runtime, { wholeAttemptLimit: 3 }));
+	assert.equal(forks, 1);
+	assert.equal(result.kind, "execution-error");
+	assert.equal(result.forkSizeLimit, true);
+	assert.deepEqual(result.session, { kind: "available", path: file });
+});
+
+test("a fork error message alone does not suppress recovery", async (t) => {
+	const { runtime } = createFakeRuntime(t, () => ({ write: VALID_UNLOCK }));
+	const fork = runtime.fork;
+	let forks = 0;
+	runtime.fork = async (input) => {
+		if (++forks === 1) throw new Error("ERR_STRING_TOO_LONG");
+		return fork(input);
+	};
+	const result = await runPrivateDecision(baseOptions(runtime, { wholeAttemptLimit: 3 }));
+	assert.equal(result.kind, "decision");
+	assert.equal(forks, 2);
+});
+
 test("a typed setup failure after fork creation preserves the real locator", async (t) => {
 	const { file } = await sessionFixture(t);
 	const { WatchdogForkSetupError } = await import(

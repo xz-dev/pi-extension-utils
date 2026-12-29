@@ -43,7 +43,17 @@
       "sha256": "985db3442cdab70cd12e5a16460281c71a28fe009b4038e768661c7d72506f30"
     },
     "src/shared/fork-context.ts": {
-      "sha256": "3e83baf32c23c0f697f14046b39a6610a0a8ed7afd2a4f389a8f0a0199430525"
+      "sha256": "3e83baf32c23c0f697f14046b39a6610a0a8ed7afd2a4f389a8f0a0199430525",
+      "replacements": [
+        {
+          "from": "function sanitizeUnsafeThinkingBlocks(",
+          "to": "export function sanitizeUnsafeThinkingBlocks("
+        },
+        {
+          "from": "function dropUnansweredTrailingToolCalls(",
+          "to": "export function dropUnansweredTrailingToolCalls("
+        }
+      ]
     }
   }
 }

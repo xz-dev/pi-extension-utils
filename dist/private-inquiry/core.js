@@ -168,6 +168,21 @@ function shallowCopy(value) {
 function withResultMarker(text, resultFile, tag) {
     return `${text}\n\n<${tag}>${JSON.stringify(resultFile)}</${tag}>`;
 }
+// Inspect structured causes only. Messages can contain arbitrary provider text.
+function forkSizeLimit(error) {
+    try {
+        const seen = new Set();
+        while (error instanceof Error && !seen.has(error)) {
+            const { code } = error;
+            if (code === "ERR_STRING_TOO_LONG" || code === "ERR_FS_FILE_TOO_LARGE" || code === "ERR_BUFFER_TOO_LARGE")
+                return true;
+            seen.add(error);
+            error = error.cause;
+        }
+    }
+    catch { /* A throwing getter cannot change the ordinary retry policy. */ }
+    return false;
+}
 /** Run a logical inquiry, optionally replacing failed whole attempts. */
 export async function runPrivateDecision(options) {
     const { runtime, wholeAttemptLimit = 1, fork, reviewRounds } = options;
@@ -193,7 +208,7 @@ export async function runPrivateDecision(options) {
         limit: wholeAttemptLimit,
         cancelled,
         cancel: (settled) => ({ kind: "cancelled", ...(settled?.sessionId === undefined ? {} : { sessionId: settled.sessionId }) }),
-        retry: ({ kind }) => kind !== "decision" && kind !== "cancelled",
+        retry: (result) => result.kind === "decision-failed" || (result.kind === "execution-error" && !result.forkSizeLimit),
         async run(attempt) {
             const progress = startProgress?.(attempt);
             try {
@@ -356,6 +371,7 @@ async function runWholeAttempt(options, runtime, finalization, retrying, progres
                 kind: "execution-error",
                 error: `private fork: ${errorMessage(error)}`,
                 stage: "setup",
+                ...(forkSizeLimit(error) && { forkSizeLimit: true }),
             };
         }
         captureSessionFile(child.sessionFile);

@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, open } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { constants, existsSync } from "node:fs";
+import { lstat, mkdir, open, rename, unlink } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { getCurrentTools } from "@earendil-works/pi-ai";
 import * as sdk from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { createForkContextResolver } from "../shared/fork-context.ts";
+import { dropUnansweredTrailingToolCalls, sanitizeUnsafeThinkingBlocks } from "../shared/fork-context.ts";
 import {
 	createDefaultChildSessionFactory,
 	type ChildHookExtension,
@@ -86,64 +86,81 @@ type WatchdogRejectionKind =
 // The downstream SDK holds a file descriptor and an occupancy lock until close().
 type ForkManager = sdk.SessionManager & { close?(): void };
 
+// createBranchedSession switches this separate manager to the exact fork. Do not read
+// the JSONL back as one string: even a valid multi-record session can exceed V8's limit.
+async function prepareFork(source: ForkManager, file: string) {
+	const header = source.getHeader();
+	if (!header) throw new Error("Missing fork header.");
+	const entries = source.getEntries();
+	const sanitized = sanitizeUnsafeThinkingBlocks(entries, false);
+	const dropped = dropUnansweredTrailingToolCalls(entries);
+	if (!sanitized && !dropped && existsSync(file)) return;
+
+	// Pi defers persistence for a branch without conversation messages. Publish only
+	// a complete rewrite so a failed serialization leaves the native fork intact.
+	await mkdir(dirname(file), { recursive: true });
+	const temporary = `${file}.${randomUUID()}.tmp`;
+	const handle = await open(temporary, "wx", 0o600);
+	try {
+		try {
+			await handle.writeFile(`${JSON.stringify(header)}\n`);
+			for (const entry of entries) await handle.writeFile(`${JSON.stringify(entry)}\n`);
+		} finally {
+			await handle.close();
+		}
+		await rename(temporary, file);
+	} catch (error) {
+		await unlink(temporary).catch(() => {});
+		throw error;
+	}
+}
+
+// V8's per-record string overflow has no Node code. Only normalize it inside
+// native session I/O, never when handling provider or plugin messages.
+function nativeSizeError(error: unknown) {
+	return error instanceof RangeError && !("code" in error) && error.message === "Invalid string length"
+		? Object.assign(new RangeError(error.message, { cause: error }), { code: "ERR_STRING_TOO_LONG" })
+		: error;
+}
+
 export function createWatchdogRuntime() {
 	const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => sdk });
 	return {
 		async fork(input: WatchdogForkInput): Promise<ChildSession> {
 			if (input.signal?.aborted) throw input.signal.reason;
-			// The exact fork locator is captured at the createBranchedSession
-			// boundary — before the resolver reads/sanitizes the file — so ANY
-			// later setup failure can still carry the real retained JSONL path.
-			let forkSessionFile: string | undefined;
+			const parentFile = input.parent.getSessionFile();
+			const anchor = input.anchorId ?? input.parent.getLeafId();
+			if (!parentFile || !existsSync(parentFile) || !anchor) throw new Error("The private inquiry requires a persisted parent and fork anchor.");
+			// Keep private sessions outside Pi's top-level resume candidates.
+			const dir = join(dirname(parentFile), basename(parentFile, ".jsonl"), "forks", randomUUID());
+			let sessionFile: string | undefined;
 			let manager: ForkManager | undefined;
-			const resolver = createForkContextResolver(
-				{
-					getSessionFile: () => input.parent.getSessionFile(),
-					getLeafId: () => input.anchorId ?? input.parent.getLeafId(),
-				},
-				"fork",
-				{
-					runDirName: randomUUID,
-					openSession: (file, dir) => {
-						const source: ForkManager = sdk.SessionManager.open(file, dir, input.cwd);
-						return {
-							createBranchedSession: (leafId: string) => {
-								try {
-									forkSessionFile = source.createBranchedSession(leafId);
-									return forkSessionFile;
-								} finally {
-									source.close?.();
-								}
-							},
-							getHeader: () => source.getHeader(),
-							getEntries: () => source.getEntries(),
-						};
-					},
-				},
-			);
 			const fail = (message: string, cause?: unknown): never => {
 				manager?.close?.();
-				if (forkSessionFile !== undefined) {
-					throw new WatchdogForkSetupError(message, forkSessionFile, { cause });
-				}
+				if (sessionFile !== undefined) throw new WatchdogForkSetupError(message, sessionFile, { cause });
 				throw cause instanceof Error ? cause : new Error(message);
 			};
 			try {
-				await resolver.prepareSessionForIndex();
+				const source: ForkManager = sdk.SessionManager.open(parentFile, dir, input.cwd);
+				try {
+					sessionFile = source.createBranchedSession(anchor);
+					if (sessionFile) await prepareFork(source, sessionFile);
+				} catch (error) {
+					// The SDK switches paths before writing the file. A partial write may throw before return.
+					const candidate = source.getSessionFile();
+					if (candidate && dirname(resolve(candidate)) === resolve(dir)) sessionFile = candidate;
+					throw error;
+				} finally {
+					source.close?.();
+				}
 			} catch (error) {
-				fail(error instanceof Error ? error.message : String(error), error);
-			}
-			let sessionFile: string | undefined;
-			try {
-				sessionFile = resolver.sessionFileForIndex();
-			} catch (error) {
-				fail(error instanceof Error ? error.message : String(error), error);
+				fail(`Failed to create forked subagent session: ${error instanceof Error ? error.message : String(error)}`, nativeSizeError(error));
 			}
 			if (!sessionFile) throw new Error("The private inquiry requires a full fork.");
 			try {
 				manager = sdk.SessionManager.open(sessionFile, undefined, input.cwd);
 			} catch (error) {
-				fail(`Invalid private fork session: ${error instanceof Error ? error.message : String(error)}`, error);
+				fail(`Invalid private fork session: ${error instanceof Error ? error.message : String(error)}`, nativeSizeError(error));
 			}
 			let forkedAt: number;
 			let parentProjection;

@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
  * private fork's own tools execute.
  */
 import assert from "node:assert/strict";
-import { mkdirSync, unlinkSync } from "node:fs";
+import fs, { mkdirSync, unlinkSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -295,6 +296,63 @@ test("evidence helpers execute in the child and do not consume terminal attempts
 	// The read and grep actually ran inside the private child.
 	assert.match(h.requests[1]!.toolResults.join("\n"), /AMBER-42/);
 	assert.match(h.requests[2]!.toolResults.join("\n"), /notes\.txt/);
+});
+
+test("a native fork starts without reading the entire JSONL as one string", { timeout: 120_000 }, async (t) => {
+	const h = await harness(t, (_, file) => write(file, "ready"));
+	const large = process.env.PIU_TEST_LARGE_FORK === "1";
+	if (large) {
+		const payload = "x".repeat(512 * 1024);
+		for (let i = 0; i < 1164; i++) h.parent.appendCustomEntry("bulk", payload);
+	}
+	h.parent.appendMessage({
+		role: "assistant", provider: "piu-test", api: "openai-completions", model: "local",
+		stopReason: "stop", timestamp: Date.now(), usage,
+		content: [{ type: "redacted_thinking", data: "discard-me" }, { type: "text", text: "preserve-me" }],
+	} as never);
+	const anchorId = captureAnchor(h.parent);
+	h.parent.appendMessage({ role: "user", content: "after-anchor", timestamp: Date.now() });
+	const read = fs.readFileSync;
+	const guard = t.mock.method(fs, "readFileSync", (path: string, options: BufferEncoding) => {
+		if (typeof path === "string" && /[\\/]forks[\\/].*\.jsonl$/.test(path)) {
+			throw Object.assign(new RangeError("whole-file read"), { code: "ERR_STRING_TOO_LONG" });
+		}
+		return read(path, options);
+	});
+	syncBuiltinESMExports();
+	t.after(() => { guard.mock.restore(); syncBuiltinESMExports(); });
+	const result = await inquire(h, EVIDENCE, undefined, {
+		fork: { parent: h.parent, parentProviderRegistry: h.models, cwd: h.cwd, model: "piu-test/local", retryPolicy: "native", anchorId },
+	});
+	assert.equal(result.kind, "decision", JSON.stringify(result));
+	assert.equal(result.session?.kind, "available");
+	const tail = async (file: string) => {
+		const size = (await stat(file)).size;
+		if (large) assert.ok(size > 610_000_000);
+		let text = "";
+		for await (const chunk of fs.createReadStream(file, { start: Math.max(0, size - 65536), encoding: "utf8" })) text += chunk;
+		return text;
+	};
+	const fork = await tail(result.session.path);
+	assert.match(fork, /preserve-me/);
+	assert.doesNotMatch(fork, /discard-me|after-anchor/);
+	assert.match(await tail(h.parent.getSessionFile()!), /discard-me/);
+});
+
+test("native write size failure stops after one fork and reports its actual file", async (t) => {
+	const h = await harness(t, () => ({ text: "unused" }));
+	const branch = SessionManager.prototype.createBranchedSession;
+	const files: string[] = [];
+	t.mock.method(SessionManager.prototype, "createBranchedSession", function (this: SessionManager, id: string) {
+		files.push(branch.call(this, id)!);
+		throw new RangeError("Invalid string length");
+	});
+	const result = await inquire(h, EVIDENCE, undefined, { wholeAttemptLimit: 3 });
+	assert.equal(files.length, 1);
+	assert.notEqual(files[0], h.parent.getSessionFile());
+	assert.equal(result.kind, "execution-error");
+	assert.equal(result.forkSizeLimit, true);
+	assert.deepEqual(result.session, { kind: "available", path: files[0] });
 });
 
 test("a failed inquiry retains the real fork JSONL at its advertised path", { timeout: 60_000 }, async (t) => {

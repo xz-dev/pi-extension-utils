@@ -114,6 +114,8 @@ export type PrivateDecisionResult<T = unknown> = {
     readonly kind: "execution-error";
     readonly error: string;
     readonly stage?: "setup";
+    /** The captured fork exceeded a runtime size limit. Replacing the child cannot help. */
+    readonly forkSizeLimit?: true;
     readonly sessionId?: string;
     readonly session?: PrivateSessionEvidence;
 };

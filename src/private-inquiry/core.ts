@@ -146,6 +146,8 @@ export type PrivateDecisionResult<T = unknown> =
 			readonly kind: "execution-error";
 			readonly error: string;
 			readonly stage?: "setup";
+			/** The captured fork exceeded a runtime size limit. Replacing the child cannot help. */
+			readonly forkSizeLimit?: true;
 			readonly sessionId?: string;
 			readonly session?: PrivateSessionEvidence;
 	  };
@@ -386,6 +388,20 @@ function withResultMarker(text: string, resultFile: string, tag: string): string
 	return `${text}\n\n<${tag}>${JSON.stringify(resultFile)}</${tag}>`;
 }
 
+// Inspect structured causes only. Messages can contain arbitrary provider text.
+function forkSizeLimit(error: unknown): boolean {
+	try {
+		const seen = new Set<unknown>();
+		while (error instanceof Error && !seen.has(error)) {
+			const { code } = error as NodeJS.ErrnoException;
+			if (code === "ERR_STRING_TOO_LONG" || code === "ERR_FS_FILE_TOO_LARGE" || code === "ERR_BUFFER_TOO_LARGE") return true;
+			seen.add(error);
+			error = error.cause;
+		}
+	} catch { /* A throwing getter cannot change the ordinary retry policy. */ }
+	return false;
+}
+
 /** Run a logical inquiry, optionally replacing failed whole attempts. */
 export async function runPrivateDecision<T>(
 	options: PrivateDecisionInput<T>,
@@ -412,7 +428,7 @@ export async function runPrivateDecision<T>(
 		limit: wholeAttemptLimit,
 		cancelled,
 		cancel: (settled) => ({ kind: "cancelled", ...(settled?.sessionId === undefined ? {} : { sessionId: settled.sessionId }) }),
-		retry: ({ kind }) => kind !== "decision" && kind !== "cancelled",
+		retry: (result) => result.kind === "decision-failed" || (result.kind === "execution-error" && !result.forkSizeLimit),
 		async run(attempt) {
 			const progress = startProgress?.(attempt);
 			try {
@@ -582,6 +598,7 @@ async function runWholeAttempt<T>(
 				kind: "execution-error",
 				error: `private fork: ${errorMessage(error)}`,
 				stage: "setup",
+				...(forkSizeLimit(error) && { forkSizeLimit: true }),
 			};
 		}
 		captureSessionFile(child.sessionFile);
