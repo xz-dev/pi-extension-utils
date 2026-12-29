@@ -109,6 +109,24 @@ it("forwards HTTP over HTTPS without CONNECT and applies proxy URL credentials",
 	expect(proxy.tunnels).toEqual([]);
 });
 
+it("preserves the caller's legacy dispatcher callbacks on a NO_PROXY hop", async () => {
+	const handler = { onConnect: vi.fn() };
+	const direct = {
+		dispatch(_opts: { origin: string }, callbacks: typeof handler) {
+			callbacks.onConnect();
+			return true;
+		},
+	};
+	const send = createEnvironmentProxyFetch(async (url, init) => {
+		const { dispatcher } = init as RequestInit & { dispatcher: typeof direct };
+		dispatcher.dispatch({ origin: String(url) }, handler);
+		return new Response();
+	}, { HTTP_PROXY: "http://proxy.invalid", NO_PROXY: "direct.test" });
+	// Current Node types no longer describe the v1 dispatcher used by older fetch clients.
+	await send("http://direct.test", { dispatcher: direct } as unknown as RequestInit);
+	expect(handler.onConnect).toHaveBeenCalledOnce();
+});
+
 it("re-evaluates NO_PROXY on redirects instead of proxying the second hop", async () => {
 	const [direct, proxy] = await Promise.all([httpOrigin(), track(startHttpProxy())]);
 	const redirect = await track(listen(createServer((_request, response) => response.writeHead(302, { location: direct.url }).end())));

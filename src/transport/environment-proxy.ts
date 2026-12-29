@@ -2,7 +2,7 @@ import { EventEmitter, addAbortListener, once } from "node:events";
 import type { Agent as HttpAgent, ClientRequest } from "node:http";
 import { Socket, isIP } from "node:net";
 import { ProxyAgent as NodeProxyAgent, proxies } from "proxy-agent";
-import { Agent, Client, Pool, ProxyAgent, type Dispatcher, buildConnector } from "undici";
+import { Agent, Client, Dispatcher, Dispatcher1Wrapper, Pool, ProxyAgent, buildConnector } from "undici";
 import { raceWithAbortSignal } from "./abort.js";
 
 type ProxyEnv = Readonly<Record<string, string | undefined>>;
@@ -327,13 +327,20 @@ export function createEnvironmentProxyFetch(
 		if (!fixedProxyUrl && !envValue(HTTP_PROXY, env) && !envValue(HTTPS_PROXY, env) && !envValue(FALLBACK_PROXY, env)) {
 			return fetchImpl(input, init);
 		}
-		const direct = (init as (RequestInit & { dispatcher?: Dispatcher }) | undefined)?.dispatcher ?? directAgent;
+		const direct = (init as (RequestInit & { dispatcher?: Pick<Dispatcher, "dispatch"> }) | undefined)?.dispatcher ?? directAgent;
 		const signal = init?.signal === null ? undefined : init?.signal ?? (input instanceof Request ? input.signal : undefined);
 		const dispatcher: Pick<Dispatcher, "dispatch"> = {
 			dispatch(opts, handler) {
 				// Fetch keeps this dispatcher across redirects: only environment mode resolves each hop.
 				const proxy = fixedProxyUrl ?? resolveEnvironmentProxy(new URL(opts.origin!), env);
-				return proxy ? proxyRoute(proxy, proxyCa).dispatch(opts, handler, signal) : direct.dispatch(opts, handler);
+				// A caller-owned dispatcher may speak the same legacy protocol as its fetch.
+				if (!proxy && !(direct instanceof Dispatcher)) return direct.dispatch(opts, handler);
+				const route = proxy ? proxyRoute(proxy, proxyCa) : direct;
+				if (typeof handler.onRequestStart === "function") return route.dispatch(opts, handler, signal);
+				// Only v1 handlers need the HTTP/1.1 adapter. Preserve the per-request PAC signal.
+				const target = new Dispatcher();
+				target.dispatch = (options, adapted) => route.dispatch(options, adapted, signal);
+				return new Dispatcher1Wrapper(target).dispatch(opts, handler);
 			},
 		};
 		const proxied = { ...init, dispatcher };

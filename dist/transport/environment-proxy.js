@@ -1,7 +1,7 @@
 import { EventEmitter, addAbortListener, once } from "node:events";
 import { Socket, isIP } from "node:net";
 import { ProxyAgent as NodeProxyAgent, proxies } from "proxy-agent";
-import { Agent, Client, Pool, ProxyAgent, buildConnector } from "undici";
+import { Agent, Client, Dispatcher, Dispatcher1Wrapper, Pool, ProxyAgent, buildConnector } from "undici";
 import { raceWithAbortSignal } from "./abort.js";
 const HTTP_PROXY = ["npm_config_http_proxy", "http_proxy"];
 const HTTPS_PROXY = ["npm_config_https_proxy", "https_proxy"];
@@ -341,7 +341,16 @@ export function createEnvironmentProxyFetch(fetchImpl = globalThis.fetch, env, f
             dispatch(opts, handler) {
                 // Fetch keeps this dispatcher across redirects: only environment mode resolves each hop.
                 const proxy = fixedProxyUrl ?? resolveEnvironmentProxy(new URL(opts.origin), env);
-                return proxy ? proxyRoute(proxy, proxyCa).dispatch(opts, handler, signal) : direct.dispatch(opts, handler);
+                // A caller-owned dispatcher may speak the same legacy protocol as its fetch.
+                if (!proxy && !(direct instanceof Dispatcher))
+                    return direct.dispatch(opts, handler);
+                const route = proxy ? proxyRoute(proxy, proxyCa) : direct;
+                if (typeof handler.onRequestStart === "function")
+                    return route.dispatch(opts, handler, signal);
+                // Only v1 handlers need the HTTP/1.1 adapter. Preserve the per-request PAC signal.
+                const target = new Dispatcher();
+                target.dispatch = (options, adapted) => route.dispatch(options, adapted, signal);
+                return new Dispatcher1Wrapper(target).dispatch(opts, handler);
             },
         };
         const proxied = { ...init, dispatcher };

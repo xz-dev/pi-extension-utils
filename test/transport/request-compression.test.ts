@@ -1,3 +1,4 @@
+import { promisify } from "node:util";
 import {
 	brotliCompressSync,
 	brotliDecompressSync,
@@ -5,7 +6,7 @@ import {
 	gunzipSync,
 	gzipSync,
 	inflateSync,
-	zstdCompressSync,
+	zstdCompress,
 	zstdDecompressSync,
 	constants,
 } from "node:zlib";
@@ -81,8 +82,9 @@ describe("request-compression fetch wrapper", () => {
 		);
 		await createRequestCompressionFetch(fn)(`${origin}/x`, jsonInit(BIG_JSON));
 		expect(calls.map((c) => c.encoding)).toEqual(["zstd", "gzip", "deflate", "br"]);
+		// Node 22/24 encode different frame headers for sync and async Zstd.
 		expect(Buffer.from(calls[0]!.body as Uint8Array)).toEqual(
-			zstdCompressSync(Buffer.from(BIG_JSON), { params: { [constants.ZSTD_c_compressionLevel]: 3 } }),
+			await promisify(zstdCompress)(Buffer.from(BIG_JSON), { params: { [constants.ZSTD_c_compressionLevel]: 3 } }),
 		);
 		expect(Buffer.from(calls[1]!.body as Uint8Array)).toEqual(gzipSync(Buffer.from(BIG_JSON), { level: 3 }));
 		expect(Buffer.from(calls[2]!.body as Uint8Array)).toEqual(deflateSync(Buffer.from(BIG_JSON), { level: 3 }));
