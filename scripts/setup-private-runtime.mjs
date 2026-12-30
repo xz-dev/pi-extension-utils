@@ -24,6 +24,7 @@ try {
   await writeFile(join(temp, "package.json"), '{"name":"piu-private-runtime-setup","private":true,"type":"module"}\n');
   await npm([
     "install",
+    "--allow-remote=root",
     "--omit=dev",
     "--no-save",
     "--no-package-lock",

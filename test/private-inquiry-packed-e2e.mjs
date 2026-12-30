@@ -30,12 +30,17 @@ try {
 		timeout: 120_000,
 		maxBuffer: 1024 * 1024,
 	});
-	const tarball = join(packDir, JSON.parse(stdout)[0].filename);
-	await npm(["init", "-y"], { cwd: installRoot, timeout: 30_000 });
+	const [{ filename }] = Object.values(JSON.parse(stdout));
+	const tarball = join(packDir, filename);
+	await writeFile(join(installRoot, "package.json"), JSON.stringify({
+		private: true,
+		allowScripts: { [`file:../pack/${filename}`]: true },
+	}));
 	// Production-only install: lifecycle scripts run. The private runtime is an
 	// optional package, so this private-inquiry consumer explicitly installs it.
 	await npm([
 			"install",
+			"--allow-remote=root",
 			"--omit=dev",
 			"--no-audit",
 			"--no-fund",
@@ -189,7 +194,7 @@ try {
 	}
 	assert.equal(parsed.result.session?.kind, "available", "additive session evidence metadata");
 	assert.match(parsed.result.session?.path ?? "", /[\\/]forks[\\/]/, "real native fork locator");
-	console.log(JSON.stringify({ ok: true, packed: JSON.parse(stdout)[0].filename, result: parsed.result.kind, session: parsed.result.session.kind, requests: parsed.requests }));
+	console.log(JSON.stringify({ ok: true, packed: filename, result: parsed.result.kind, session: parsed.result.session.kind, requests: parsed.requests }));
 } finally {
 	await rm(root, { recursive: true, force: true });
 }

@@ -83,7 +83,7 @@ try {
 		["pack", "--json", "--pack-destination", packDir],
 		{ cwd: repoRoot, timeout: 120_000, maxBuffer: 1024 * 1024 },
 	);
-	const packed = JSON.parse(stdout);
+	const packed = Object.values(JSON.parse(stdout));
 	assert.equal(packed.length, 1);
 	const tarball = join(packDir, packed[0].filename);
 	await npm(["init", "-y"], {

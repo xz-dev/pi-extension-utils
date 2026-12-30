@@ -25,7 +25,8 @@ try {
     timeout: 120_000,
     maxBuffer: 1024 * 1024,
   });
-  const tarball = join(packDir, JSON.parse(stdout)[0].filename);
+  const [{ filename }] = Object.values(JSON.parse(stdout));
+  const tarball = join(packDir, filename);
   const tarballSpec = `file:${tarball}`;
   await writeFile(join(installRoot, "package.json"), `${JSON.stringify({
     name: "piu-transport-packed-consumer",
@@ -60,7 +61,7 @@ assert.equal(typeof progress.observeRequestDispatch, "function");
 console.log("transport-imports-ok");
 `], { cwd: installRoot, timeout: 30_000 });
   assert.match(imports, /transport-imports-ok/);
-  console.log(JSON.stringify({ ok: true, packed: JSON.parse(stdout)[0].filename }));
+  console.log(JSON.stringify({ ok: true, packed: filename }));
 } finally {
   await rm(root, { recursive: true, force: true });
 }
