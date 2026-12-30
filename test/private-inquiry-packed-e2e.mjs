@@ -33,15 +33,14 @@ try {
 	const tarball = join(packDir, JSON.parse(stdout)[0].filename);
 	await npm(["init", "-y"], { cwd: installRoot, timeout: 30_000 });
 	// Production-only install: lifecycle scripts run. The private runtime is an
-	// optional peer, so this private-inquiry consumer explicitly installs it.
+	// optional package, so this private-inquiry consumer explicitly installs it.
 	await npm([
 			"install",
 			"--omit=dev",
 			"--no-audit",
 			"--no-fund",
-			"--allow-git=all",
 			tarball,
-			`private-inquiry-subagents-runtime@git+https://github.com/nicobailon/pi-subagents.git#${privateRuntimeCommit}`,
+			`private-inquiry-subagents-runtime@https://github.com/nicobailon/pi-subagents/archive/${privateRuntimeCommit}.tar.gz`,
 			`@earendil-works/pi-coding-agent@${manifest.devDependencies["@earendil-works/pi-coding-agent"]}`,
 		],
 		{ cwd: installRoot, timeout: 300_000, maxBuffer: 16 * 1024 * 1024 },

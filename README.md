@@ -180,7 +180,7 @@ Requirements and installation: Linux, macOS or Windows (the result file is opene
 ```json
 {
   "dependencies": {
-    "private-inquiry-subagents-runtime": "git+https://github.com/nicobailon/pi-subagents.git#ada4dc147625ea31552940842c69357b9e1c5483"
+    "private-inquiry-subagents-runtime": "https://github.com/nicobailon/pi-subagents/archive/ada4dc147625ea31552940842c69357b9e1c5483.tar.gz"
   }
 }
 ```
