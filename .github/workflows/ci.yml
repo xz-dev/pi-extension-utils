@@ -34,3 +34,10 @@ jobs:
         run: BUN_EXE="$(bun -e 'process.stdout.write(process.execPath)')" npm run test:unit
       - name: Verify committed distribution artifacts
         run: git diff --exit-code -- dist
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.x
+      - name: Stress fixed-size private forks on the distribution runtime
+        env:
+          PIU_FIXED_ROWS: "1"
+        run: node --max-old-space-size=448 --import tsx --test --test-name-pattern="two private decisions" test/private-inquiry-evidence.node-test.ts

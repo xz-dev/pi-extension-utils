@@ -519,13 +519,16 @@ test("two private decisions preserve the parent and isolate child writes under h
 	const h = await harness(t, (n, file) => write(file, `private-answer-${n}`));
 	// Seeded, independent blocks avoid string sharing and make CI failures reproducible.
 	let seed = 0x197409;
-	const block = Buffer.alloc(64 * 1024);
+	// Mix sizes in equal-volume pairs. Also exercise fixed-size rows on the shipping Node.
+	const fixed = process.env.PIU_FIXED_ROWS === "1";
+	const block = Buffer.alloc(96 * 1024);
 	for (let i = 0; i < 1024; i++) {
-		for (let j = 0; j < block.length; j += 4) {
+		const length = (fixed ? 64 : [32, 96, 48, 80][i % 4]!) * 1024;
+		for (let j = 0; j < length; j += 4) {
 			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
 			block.writeUInt32LE(seed, j);
 		}
-		h.parent.appendCustomEntry("bulk", block.toString("base64"));
+		h.parent.appendCustomEntry("bulk", block.toString("base64", 0, length));
 	}
 	const file = h.parent.getSessionFile()!;
 	const before = (await stat(file)).size;
