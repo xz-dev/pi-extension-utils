@@ -549,6 +549,78 @@ test("two private decisions preserve the parent and isolate child writes under h
 	assert.equal((await stat(file)).size, before);
 });
 
+test("cancellation after native branch creation retains the fork as evidence", async (t) => {
+	const h = await harness(t, () => ({ text: "unused" }));
+	const controller = new AbortController();
+	const create = SessionManager.prototype.createBranchedSession;
+	let file: string | undefined;
+	t.mock.method(SessionManager.prototype, "createBranchedSession", function (this: SessionManager, id: string) {
+		file = create.call(this, id);
+		controller.abort(Object.create(null));
+		return file;
+	});
+	const result = await inquire(h, undefined, controller.signal);
+	assert.equal(result.kind, "cancelled");
+	assert.ok(file);
+	assert.deepEqual(result.session, { kind: "available", path: file });
+	assert.equal(h.requests.length, 0);
+});
+
+test("independent plugins queue only fork preparation and cancel without opening a session", { timeout: 30_000 }, async (t) => {
+	const h = await harness(t, () => ({ text: "unused" }));
+	const url = import.meta.resolve("private-inquiry-subagents-runtime/watchdog-runtime");
+	const copy = await import(`${url}?second-plugin`);
+	const second: PrivateRuntime = copy.createWatchdogRuntime();
+	t.after(() => second.dispose());
+	// Force native fork cleanup and hold its atomic rename while the other plugin starts.
+	h.parent.appendMessage({
+		role: "assistant", provider: "piu-test", api: "openai-completions", model: "local", usage,
+		stopReason: "toolUse", timestamp: Date.now(), content: [{ type: "toolCall", id: "pending", name: "x", arguments: {} }],
+	});
+	const entered = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	const rename = fs.promises.rename;
+	let held = false;
+	const gate = t.mock.method(fs.promises, "rename", async (from: string, to: string) => {
+		if (!held && to.includes("forks")) {
+			held = true;
+			entered.resolve();
+			await resume.promise;
+			throw new Error("simulated rename failure");
+		}
+		return rename(from, to);
+	});
+	syncBuiltinESMExports();
+	t.after(() => { gate.mock.restore(); syncBuiltinESMExports(); });
+	const opens = t.mock.method(SessionManager, "open");
+	const input = { parent: h.parent, parentProviderRegistry: h.models, cwd: h.cwd, agentDir: join(h.cwd, "agent"),
+		resultFile: join(h.cwd, "result.json"), model: "piu-test/local", retryPolicy: "native" as const };
+	const first = assert.rejects(h.runtime.fork(input), /simulated rename failure/);
+	await entered.promise;
+	const cancel = new AbortController();
+	const queued = Promise.withResolvers<AbortSignal | undefined>();
+	const waiting = inquire(h, undefined, cancel.signal, { runtime: {
+		...second,
+		fork(input) {
+			queued.resolve(input.signal);
+			return second.fork(input);
+		},
+	} });
+	const forwarded = await queued.promise;
+	const next = second.fork(input);
+	try {
+		await setImmediate();
+		cancel.abort({ get name() { throw new Error("unreadable cancellation reason"); } });
+		assert.ok(forwarded?.aborted);
+		assert.equal((await waiting).kind, "cancelled");
+		assert.equal(opens.mock.callCount(), 1);
+	} finally {
+		resume.resolve();
+		await first;
+		await (await next).dispose();
+	}
+});
+
 test("a post-create resolver failure keeps the real restored fork locator", { timeout: 60_000 }, async (t) => {
 	// Fault window: native createBranchedSession() returned, then the
 	// resolver's post-create inspection throws before prepare completes.

@@ -344,11 +344,15 @@ async function runWholeAttempt(options, runtime, finalization, retrying, progres
                 stage: "setup",
             };
         }
-        if (retrying && cancelled())
+        if (cancelled())
             return { kind: "cancelled" };
+        const forkSignal = signal && options.fork.signal && signal !== options.fork.signal
+            ? AbortSignal.any([signal, options.fork.signal])
+            : signal ?? options.fork.signal;
         try {
             child = await runtime.fork({
                 ...options.fork,
+                ...(forkSignal && { signal: forkSignal }),
                 finishOnHelperExhaustion: options.fork.profile?.kind === "read-only-evidence",
                 ...(retrying?.budget === undefined ? {} : {
                     profile: { ...options.fork.profile, kind: "read-only-evidence", maxHelperCalls: retrying.budget.remaining },
@@ -358,15 +362,17 @@ async function runWholeAttempt(options, runtime, finalization, retrying, progres
             });
         }
         catch (error) {
-            if (retrying && (cancelled() || isAbortError(error)))
+            // Abort reasons are caller-owned and may have throwing getters or mimic a setup error.
+            if (forkSignal?.aborted && error === forkSignal.reason)
                 return { kind: "cancelled" };
-            // A typed setup failure after fork creation carries the real
-            // locator (structural check keeps the runtime import type-only).
-            if (typeof error === "object" &&
-                error !== null &&
-                error.name === "WatchdogForkSetupError") {
-                captureSessionFile(error.sessionFile);
+            try {
+                if (typeof error === "object" && error !== null && error.name === "WatchdogForkSetupError") {
+                    captureSessionFile(error.sessionFile);
+                }
             }
+            catch { /* Unreadable evidence must not mask cancellation or the setup failure. */ }
+            if (cancelled() || forkSignal?.aborted || isAbortError(error))
+                return { kind: "cancelled" };
             return {
                 kind: "execution-error",
                 error: `private fork: ${errorMessage(error)}`,

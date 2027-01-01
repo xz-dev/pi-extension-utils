@@ -125,6 +125,39 @@ function nativeSizeError(error: unknown) {
 		: error;
 }
 
+// A caller's abort reason need not be stringifiable. Never let formatting prevent cleanup.
+function setupMessage(error: unknown) {
+	try { return error instanceof Error ? error.message : String(error); }
+	catch { return "Unknown private session error"; }
+}
+
+// Each extension installs a different module copy. Serialize setup for one parent, not child runs.
+const QUEUES = Symbol.for("pi-extension-utils:private-fork-preparation:v1");
+const host = globalThis as typeof globalThis & { [QUEUES]?: Map<string, Promise<void>> };
+const queues = host[QUEUES] ??= new Map<string, Promise<void>>();
+
+async function acquirePreparation(path: string, signal?: AbortSignal) {
+	const previous = queues.get(path) ?? Promise.resolve();
+	const slot = Promise.withResolvers<void>();
+	// A cancelled waiter may finish before its predecessor. Keep the chain intact for its successor.
+	const tail = previous.then(() => slot.promise);
+	queues.set(path, tail);
+	void tail.then(() => { if (queues.get(path) === tail) queues.delete(path); });
+	const abort = Promise.withResolvers<never>();
+	const cancel = () => abort.reject(signal?.reason);
+	try {
+		signal?.addEventListener("abort", cancel, { once: true });
+		await Promise.race([previous, abort.promise]);
+		signal?.throwIfAborted();
+		return slot.resolve;
+	} catch (error) {
+		slot.resolve();
+		throw error;
+	} finally {
+		signal?.removeEventListener("abort", cancel);
+	}
+}
+
 export function createWatchdogRuntime() {
 	const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => sdk });
 	return {
@@ -142,7 +175,9 @@ export function createWatchdogRuntime() {
 				if (sessionFile !== undefined) throw new WatchdogForkSetupError(message, sessionFile, { cause });
 				throw cause instanceof Error ? cause : new Error(message);
 			};
+			const release = await acquirePreparation(resolve(parentFile), input.signal);
 			try {
+				input.signal?.throwIfAborted();
 				const source: ForkManager = sdk.SessionManager.open(parentFile, dir, input.cwd);
 				try {
 					sessionFile = source.createBranchedSession(anchor);
@@ -155,14 +190,17 @@ export function createWatchdogRuntime() {
 				} finally {
 					if (!manager) source.close?.();
 				}
-			} catch (error) {
-				fail(`Failed to create forked subagent session: ${error instanceof Error ? error.message : String(error)}`, nativeSizeError(error));
-			}
-			if (!sessionFile) throw new Error("The private inquiry requires a full fork.");
-			try {
+				if (!sessionFile) throw new Error("The private inquiry requires a full fork.");
+				input.signal?.throwIfAborted();
 				manager ??= sdk.SessionManager.open(sessionFile, undefined, input.cwd);
 			} catch (error) {
-				fail(`Invalid private fork session: ${error instanceof Error ? error.message : String(error)}`, nativeSizeError(error));
+				if (input.signal?.aborted) {
+					if (!sessionFile) throw input.signal.reason;
+					return fail("Private fork cancelled during preparation.", input.signal.reason);
+				}
+				return fail(`Failed to create forked subagent session: ${setupMessage(error)}`, nativeSizeError(error));
+			} finally {
+				release();
 			}
 			let forkedAt: number;
 			let parentProjection;
@@ -171,7 +209,7 @@ export function createWatchdogRuntime() {
 				if (!Number.isFinite(forkedAt)) throw new Error("Invalid private fork timestamp.");
 				parentProjection = manager!.buildSessionProjection();
 			} catch (error) {
-				fail(error instanceof Error ? error.message : String(error), error);
+				return fail(setupMessage(error), error);
 			}
 			// This frozen projection predates child creation; a compaction checkpoint
 			// can share the fork's millisecond and still belongs to the parent.
@@ -359,7 +397,8 @@ export function createWatchdogRuntime() {
 					manager?.close?.();
 					throw error;
 				}
-				return fail(`Private child startup: ${error instanceof Error ? error.message : String(error)}`, error);
+				if (input.signal?.aborted) return fail("Private child startup cancelled.", input.signal.reason);
+				return fail(`Private child startup: ${setupMessage(error)}`, error);
 			}
 			const dispose = child.dispose;
 			let disposed: Promise<void> | undefined;
