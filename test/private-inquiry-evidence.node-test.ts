@@ -489,7 +489,7 @@ test("overlapping inquiries load each child once and release both histories afte
 	const originalOpen = SessionManager.open;
 	SessionManager.open = (...args) => {
 		const manager = originalOpen(...args);
-		if (args[0] !== h.parent.getSessionFile()) opened.push(new WeakRef(manager));
+		opened.push(new WeakRef(manager));
 		return manager;
 	};
 	async function overlap() {
@@ -512,7 +512,41 @@ test("overlapping inquiries load each child once and release both histories afte
 	await setImmediate();
 	queryObjects(SessionManager, { format: "count" });
 	assert.equal(opened.filter((ref) => ref.deref()).length, 0, "a disposed child still owns its transcript");
-	assert.equal(opened.length, 2, "the projection and the child must share the same fork");
+	assert.equal(opened.length, 2, "each private branch should be read only once");
+});
+
+test("two private decisions preserve the parent and isolate child writes under heap pressure", { timeout: 120_000 }, async (t) => {
+	const h = await harness(t, (n, file) => write(file, `private-answer-${n}`));
+	// Seeded, independent blocks avoid string sharing and make CI failures reproducible.
+	let seed = 0x197409;
+	const block = Buffer.alloc(64 * 1024);
+	for (let i = 0; i < 1024; i++) {
+		for (let j = 0; j < block.length; j += 4) {
+			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+			block.writeUInt32LE(seed, j);
+		}
+		h.parent.appendCustomEntry("bulk", block.toString("base64"));
+	}
+	const file = h.parent.getSessionFile()!;
+	const before = (await stat(file)).size;
+	assert.ok(before > 80 * 1024 * 1024);
+	const decisions = await Promise.all([inquire(h, undefined), inquire(h, undefined)]);
+	const paths = new Set([file]);
+	const answers = new Set(["private-answer-1", "private-answer-2"]);
+	for (const result of decisions) {
+		assert.equal(result.kind, "decision");
+		assert.ok(answers.delete(result.decision));
+		assert.equal(result.session?.kind, "available");
+		const path = result.session.path;
+		paths.add(path);
+		const size = (await stat(path)).size;
+		assert.ok(size > before);
+		let tail = "";
+		for await (const part of fs.createReadStream(path, { start: size - 65536, encoding: "utf8" })) tail += part;
+		assert.deepEqual([...new Set(tail.match(/private-answer-\d+/g))], [result.decision]);
+	}
+	assert.equal(paths.size, 3);
+	assert.equal((await stat(file)).size, before);
 });
 
 test("a post-create resolver failure keeps the real restored fork locator", { timeout: 60_000 }, async (t) => {

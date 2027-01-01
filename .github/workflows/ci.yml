@@ -23,6 +23,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - name: Stress concurrent private forks with a bounded heap
+        run: node --max-old-space-size=448 --import tsx --test --test-name-pattern="two private decisions" test/private-inquiry-evidence.node-test.ts
       - uses: oven-sh/setup-bun@v2
         if: matrix.os == 'ubuntu-latest'
         with:

@@ -94,7 +94,7 @@ async function prepareFork(source: ForkManager, file: string) {
 	const entries = source.getEntries();
 	const sanitized = sanitizeUnsafeThinkingBlocks(entries, false);
 	const dropped = dropUnansweredTrailingToolCalls(entries);
-	if (!sanitized && !dropped && existsSync(file)) return;
+	if (!sanitized && !dropped && existsSync(file)) return source;
 
 	// Pi defers persistence for a branch without conversation messages. Publish only
 	// a complete rewrite so a failed serialization leaves the native fork intact.
@@ -113,6 +113,8 @@ async function prepareFork(source: ForkManager, file: string) {
 		await unlink(temporary).catch(() => {});
 		throw error;
 	}
+	// The rewrite replaced the inode and may have removed the leaf. Rebuild only in this case.
+	return undefined;
 }
 
 // V8's per-record string overflow has no Node code. Only normalize it inside
@@ -144,21 +146,21 @@ export function createWatchdogRuntime() {
 				const source: ForkManager = sdk.SessionManager.open(parentFile, dir, input.cwd);
 				try {
 					sessionFile = source.createBranchedSession(anchor);
-					if (sessionFile) await prepareFork(source, sessionFile);
+					if (sessionFile) manager = await prepareFork(source, sessionFile);
 				} catch (error) {
 					// The SDK switches paths before writing the file. A partial write may throw before return.
 					const candidate = source.getSessionFile();
 					if (candidate && dirname(resolve(candidate)) === resolve(dir)) sessionFile = candidate;
 					throw error;
 				} finally {
-					source.close?.();
+					if (!manager) source.close?.();
 				}
 			} catch (error) {
 				fail(`Failed to create forked subagent session: ${error instanceof Error ? error.message : String(error)}`, nativeSizeError(error));
 			}
 			if (!sessionFile) throw new Error("The private inquiry requires a full fork.");
 			try {
-				manager = sdk.SessionManager.open(sessionFile, undefined, input.cwd);
+				manager ??= sdk.SessionManager.open(sessionFile, undefined, input.cwd);
 			} catch (error) {
 				fail(`Invalid private fork session: ${error instanceof Error ? error.message : String(error)}`, nativeSizeError(error));
 			}
