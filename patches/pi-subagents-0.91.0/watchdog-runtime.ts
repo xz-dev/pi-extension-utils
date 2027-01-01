@@ -178,12 +178,13 @@ export function createWatchdogRuntime() {
 			const release = await acquirePreparation(resolve(parentFile), input.signal);
 			try {
 				input.signal?.throwIfAborted();
-				if (input.parent.getSessionFile() !== parentFile) throw new Error("The private fork parent changed while queued.");
 				// Stock Pi has no snapshot handoff. Never pass the live parent to createBranchedSession.
 				const parent = input.parent as sdk.ReadonlySessionManager & {
 					openForkSource?(sessionDir: string, cwd: string): ForkManager;
 				};
-				const source: ForkManager = parent.openForkSource?.(dir, input.cwd) ?? sdk.SessionManager.open(parentFile, dir, input.cwd);
+				const source: ForkManager = (parent.getSessionFile() === parentFile
+					? parent.openForkSource?.(dir, input.cwd)
+					: undefined) ?? sdk.SessionManager.open(parentFile, dir, input.cwd);
 				try {
 					sessionFile = source.createBranchedSession(anchor);
 					if (sessionFile) manager = await prepareFork(source, sessionFile);
